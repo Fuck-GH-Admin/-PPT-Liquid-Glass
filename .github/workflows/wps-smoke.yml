@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/wps-smoke.yml'
       - 'tests/wps/**'
+      - 'tests/optics/**'
 permissions:
   contents: read
 concurrency:
@@ -13,13 +14,16 @@ concurrency:
 jobs:
   playback:
     runs-on: ubuntu-22.04
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: main
-          fetch-depth: 1
+      - name: Clone public repository with automatic object format negotiation
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          REPO_URL: https://github.com/Fuck-GH-Admin/-PPT-Liquid-Glass.git
+        run: |
+          git clone --depth 1 --branch main "$REPO_URL" "$RUNNER_TEMP/lg-checkout"
+          test "$(git -C "$RUNNER_TEMP/lg-checkout" rev-parse HEAD)" = "$EXPECTED_SHA"
+          cp -a "$RUNNER_TEMP/lg-checkout/." "$GITHUB_WORKSPACE/"
       - name: Prepare evidence directory
         run: |
           mkdir -p wps-evidence
@@ -45,6 +49,10 @@ jobs:
         run: |
           sudo apt-get install -y "$RUNNER_TEMP/wps-office.deb"
           command -v wpp
+      - name: Capture native optics probe in actual WPS
+        timeout-minutes: 2
+        run: |
+          xvfb-run -a -s "-screen 0 1600x900x24 -nolisten tcp" dbus-run-session -- bash tests/optics/capture_wps.sh
       - name: Open actual WPS and capture slideshow
         timeout-minutes: 2
         run: |
