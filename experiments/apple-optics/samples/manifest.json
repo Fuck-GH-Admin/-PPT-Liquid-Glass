@@ -1,0 +1,875 @@
+{
+  "base_experiment": "80244df",
+  "variants": {
+    "C": {
+      "power": 2.6,
+      "band": 0.34,
+      "peak": 0.17,
+      "dual": true,
+      "mirror": 0.18,
+      "blur": 0.0
+    },
+    "D": {
+      "power": 2.7,
+      "band": 0.31,
+      "peak": 0.155,
+      "dual": true,
+      "mirror": 0.26,
+      "blur": 0.016
+    }
+  },
+  "shared_scenes": [
+    {
+      "page": 1,
+      "background": "light",
+      "glass": [
+        {
+          "rect": [
+            180,
+            355,
+            950,
+            224
+          ],
+          "preset": "crystal",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1170,
+            365,
+            204,
+            204
+          ],
+          "preset": "crystal",
+          "shape": null,
+          "overrides": {}
+        }
+      ],
+      "text": [
+        [
+          "LIULI / MATERIAL DESIGN STUDY",
+          75,
+          42,
+          1100,
+          28,
+          18,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "Light, held in form.",
+          72,
+          84,
+          1456,
+          88,
+          68,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "left"
+        ],
+        [
+          "Transparent surfaces. Rounded depth. A quiet optical presence.",
+          78,
+          179,
+          1440,
+          44,
+          26,
+          false,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "OPTICAL STUDIES",
+          78,
+          847,
+          900,
+          24,
+          17,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "01 / 04",
+          1250,
+          844,
+          275,
+          28,
+          19,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "right"
+        ],
+        [
+          "Clarity",
+          215,
+          402,
+          880,
+          90,
+          78,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "A clear optical surface",
+          215,
+          505,
+          880,
+          37,
+          28,
+          false,
+          [
+            73,
+            83,
+            88
+          ],
+          "center"
+        ],
+        [
+          "+",
+          1170,
+          393,
+          204,
+          145,
+          106,
+          false,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ]
+      ]
+    },
+    {
+      "page": 2,
+      "background": "dark",
+      "glass": [
+        {
+          "rect": [
+            90,
+            302,
+            890,
+            350
+          ],
+          "preset": "crystal",
+          "shape": null,
+          "overrides": {
+            "radius": 0.32
+          }
+        },
+        {
+          "rect": [
+            1030,
+            302,
+            480,
+            154
+          ],
+          "preset": "crystal",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1030,
+            498,
+            480,
+            154
+          ],
+          "preset": "crystal",
+          "shape": null,
+          "overrides": {}
+        }
+      ],
+      "text": [
+        [
+          "LIULI / MATERIAL DESIGN STUDY",
+          75,
+          42,
+          1100,
+          28,
+          18,
+          true,
+          [
+            206,
+            224,
+            233
+          ],
+          "left"
+        ],
+        [
+          "A surface that moves with light.",
+          72,
+          84,
+          1456,
+          88,
+          68,
+          true,
+          [
+            248,
+            251,
+            255
+          ],
+          "left"
+        ],
+        [
+          "An interface concept: clear hierarchy, restrained color and polished edges.",
+          78,
+          179,
+          1440,
+          44,
+          26,
+          false,
+          [
+            206,
+            224,
+            233
+          ],
+          "left"
+        ],
+        [
+          "OPTICAL STUDIES",
+          78,
+          847,
+          900,
+          24,
+          17,
+          true,
+          [
+            206,
+            224,
+            233
+          ],
+          "left"
+        ],
+        [
+          "02 / 04",
+          1250,
+          844,
+          275,
+          28,
+          19,
+          true,
+          [
+            206,
+            224,
+            233
+          ],
+          "right"
+        ],
+        [
+          "01 / MATERIAL",
+          140,
+          343,
+          790,
+          32,
+          21,
+          true,
+          [
+            206,
+            224,
+            233
+          ],
+          "left"
+        ],
+        [
+          "Liquid Glass",
+          136,
+          407,
+          794,
+          90,
+          75,
+          true,
+          [
+            248,
+            251,
+            255
+          ],
+          "left"
+        ],
+        [
+          "Refracted light, not painted transparency.",
+          140,
+          530,
+          785,
+          40,
+          27,
+          false,
+          [
+            248,
+            251,
+            255
+          ],
+          "left"
+        ],
+        [
+          "Optical depth",
+          1065,
+          335,
+          410,
+          55,
+          38,
+          true,
+          [
+            248,
+            251,
+            255
+          ],
+          "center"
+        ],
+        [
+          "Clear transmission",
+          1065,
+          398,
+          410,
+          27,
+          21,
+          false,
+          [
+            206,
+            224,
+            233
+          ],
+          "center"
+        ],
+        [
+          "Soft reflection",
+          1065,
+          531,
+          410,
+          55,
+          38,
+          true,
+          [
+            248,
+            251,
+            255
+          ],
+          "center"
+        ],
+        [
+          "A rounded optical edge",
+          1065,
+          594,
+          410,
+          27,
+          21,
+          false,
+          [
+            206,
+            224,
+            233
+          ],
+          "center"
+        ]
+      ]
+    },
+    {
+      "page": 3,
+      "background": "palette",
+      "glass": [
+        {
+          "rect": [
+            118,
+            251,
+            364,
+            158
+          ],
+          "preset": "amber",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            618,
+            251,
+            364,
+            158
+          ],
+          "preset": "jade",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1118,
+            251,
+            364,
+            158
+          ],
+          "preset": "amethyst",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            118,
+            551,
+            364,
+            158
+          ],
+          "preset": "aquamarine",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            618,
+            551,
+            364,
+            158
+          ],
+          "preset": "rose",
+          "shape": null,
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1118,
+            551,
+            364,
+            158
+          ],
+          "preset": "aurora",
+          "shape": null,
+          "overrides": {}
+        }
+      ],
+      "text": [
+        [
+          "LIULI / MATERIAL DESIGN STUDY",
+          75,
+          42,
+          1100,
+          28,
+          18,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "Color, carried by light.",
+          72,
+          84,
+          1456,
+          88,
+          68,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "left"
+        ],
+        [
+          "Six colored transmission materials with the same experimental optical model.",
+          78,
+          179,
+          1440,
+          44,
+          26,
+          false,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "OPTICAL STUDIES",
+          78,
+          847,
+          900,
+          24,
+          17,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "03 / 04",
+          1250,
+          844,
+          275,
+          28,
+          19,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "right"
+        ],
+        [
+          "Amber",
+          70,
+          426,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Jade",
+          570,
+          426,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Amethyst",
+          1070,
+          426,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Aquamarine",
+          70,
+          726,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Rose",
+          570,
+          726,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Aurora",
+          1070,
+          726,
+          460,
+          42,
+          33,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ]
+      ]
+    },
+    {
+      "page": 4,
+      "background": "shapes",
+      "glass": [
+        {
+          "rect": [
+            200,
+            230,
+            200,
+            200
+          ],
+          "preset": "aquamarine",
+          "shape": "ring",
+          "overrides": {}
+        },
+        {
+          "rect": [
+            700,
+            230,
+            200,
+            200
+          ],
+          "preset": "rose",
+          "shape": "heart",
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1200,
+            230,
+            200,
+            200
+          ],
+          "preset": "amethyst",
+          "shape": "flower",
+          "overrides": {}
+        },
+        {
+          "rect": [
+            200,
+            520,
+            200,
+            200
+          ],
+          "preset": "amber",
+          "shape": "star",
+          "overrides": {}
+        },
+        {
+          "rect": [
+            700,
+            520,
+            200,
+            200
+          ],
+          "preset": "jade",
+          "shape": "drop",
+          "overrides": {}
+        },
+        {
+          "rect": [
+            1200,
+            520,
+            200,
+            200
+          ],
+          "preset": "aurora",
+          "shape": "blob",
+          "overrides": {}
+        }
+      ],
+      "text": [
+        [
+          "LIULI / MATERIAL DESIGN STUDY",
+          75,
+          42,
+          1100,
+          28,
+          18,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "A material, not a rectangle.",
+          72,
+          84,
+          1456,
+          88,
+          68,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "left"
+        ],
+        [
+          "Closed paths, curved silhouettes and transparent cutouts.",
+          78,
+          179,
+          1440,
+          44,
+          26,
+          false,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "OPTICAL STUDIES",
+          78,
+          847,
+          900,
+          24,
+          17,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "left"
+        ],
+        [
+          "04 / 04",
+          1250,
+          844,
+          275,
+          28,
+          19,
+          true,
+          [
+            73,
+            83,
+            88
+          ],
+          "right"
+        ],
+        [
+          "Ring",
+          75,
+          442,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Heart",
+          575,
+          442,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Petal",
+          1075,
+          442,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Star",
+          75,
+          732,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Droplet",
+          575,
+          732,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ],
+        [
+          "Freeform",
+          1075,
+          732,
+          450,
+          42,
+          31,
+          true,
+          [
+            29,
+            35,
+            39
+          ],
+          "center"
+        ]
+      ]
+    }
+  ],
+  "notes": "Static offline render samples. Color extension applies existing absorption before experimental reflection."
+}
