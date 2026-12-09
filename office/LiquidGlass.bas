@@ -8,6 +8,7 @@ Private Const MODE As String = "LG_MODE"
 Private Const PRESETKEY As String = "LG_PRESET"
 Private Const FILLKEY As String = "LG_ORIGINAL_FILL_VISIBLE"
 Private Const LINEKEY As String = "LG_ORIGINAL_LINE_VISIBLE"
+Private Const MATOPT As String = "LG_MATERIAL_OPTIONS"
 
 Public Sub LGClear(control As IRibbonControl)
     ApplyGlass "clear", False
@@ -21,13 +22,70 @@ End Sub
 Public Sub LGFlow(control As IRibbonControl)
     ApplyGlass "clear", True
 End Sub
+Private Function IsMaterial(ByVal p As String) As Boolean
+    IsMaterial = InStr(1, "|crystal|thin|thick|diamond|amber|jade|amethyst|aquamarine|rose|aurora|smoke|satin|", "|" & p & "|", vbBinaryCompare) > 0 And Len(p) > 0 And InStr(p, "|") = 0
+End Function
+Public Sub LGCrystal(control As IRibbonControl)
+    ApplyGlass "crystal", False
+End Sub
+Public Sub LGMaterial(control As IRibbonControl)
+    On Error GoTo Failed
+    Dim p As String, v As String, sh As Shape, sl As Slide, prior As String
+    GetSelection sl, sh
+    p = LCase$(sh.Tags.Item(PRESETKEY))
+    If Not IsMaterial(p) Then p = "crystal"
+    p = LCase$(Trim$(InputBox("Preset: crystal / thin / thick / diamond / amber / jade / amethyst / aquamarine / rose / aurora / smoke / satin", "Glass material library", p)))
+    If p = "" Then Exit Sub
+    If Not IsMaterial(p) Then Err.Raise vbObjectError + 70, , "Unknown material"
+    prior = "preset"
+    If LCase$(sh.Tags.Item(PRESETKEY)) = p And sh.Tags.Item(MATOPT) <> "" Then prior = LCase$(sh.Tags.Item(MATOPT))
+    v = LCase$(Trim$(InputBox("Use preset or key=value;key=value. Example: thickness=1.2;ior=1.5;color=#55bba0. Other keys: bevel, roughness, color2, density, dispersion, reflection, radius.", "Optical parameters", prior)))
+    If v = "" Then Exit Sub
+    ApplyGlass p, False, v
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation, "Liquid Glass"
+End Sub
+Private Function MaterialArgs(ByVal v As String) As String
+    Dim item As Variant, pair As Variant, key As String, valstr As String
+    Dim lo As Double, hi As Double, i As Long, ch As String
+    If v = "" Or LCase$(v) = "preset" Then Exit Function
+    If Len(v) > 240 Then Err.Raise vbObjectError + 71, , "Too many parameters"
+    For Each item In Split(LCase$(v), ";")
+        pair = Split(Trim$(CStr(item)), "=")
+        If UBound(pair) <> 1 Then Err.Raise vbObjectError + 72, , "Expected key=value"
+        key = Trim$(pair(0)): valstr = Trim$(pair(1))
+        Select Case key
+            Case "color", "color2"
+                If Len(valstr) <> 7 Or Left$(valstr, 1) <> "#" Then Err.Raise vbObjectError + 73, , "Expected #RRGGBB"
+                For i = 2 To 7
+                    ch = Mid$(valstr, i, 1)
+                    If InStr(1, "0123456789abcdef", ch, vbBinaryCompare) = 0 Then Err.Raise vbObjectError + 73, , "Invalid color"
+                Next i
+            Case Else
+                Select Case key
+                    Case "thickness": lo = 0.05: hi = 3
+                    Case "ior": lo = 1: hi = 2.4
+                    Case "bevel": lo = 0.035: hi = 0.5
+                    Case "roughness": lo = 0: hi = 1
+                    Case "density": lo = 0: hi = 2
+                    Case "dispersion": lo = 0: hi = 0.04
+                    Case "reflection": lo = 0: hi = 1.5
+                    Case "radius": lo = 0: hi = 0.5
+                    Case Else: Err.Raise vbObjectError + 74, , "Unknown property " & key
+                End Select
+                If Not ValidNumber(valstr, lo, hi, False) Then Err.Raise vbObjectError + 75, , "Invalid property " & key
+        End Select
+        MaterialArgs = MaterialArgs & " --" & key & " " & Q(valstr)
+    Next item
+End Function
 Public Sub LGRefresh(control As IRibbonControl)
     On Error GoTo Failed
     Dim s As Slide, sh As Shape, p As String
     GetSelection s, sh
     p = LCase$(sh.Tags.Item(PRESETKEY))
     If p = "" Then Err.Raise vbObjectError + 51, , "Apply a glass material first."
-    ApplyGlass p, LCase$(sh.Tags.Item(MODE)) = "flow"
+    ApplyGlass p, LCase$(sh.Tags.Item(MODE)) = "flow", LCase$(sh.Tags.Item(MATOPT))
     Exit Sub
 Failed:
     MsgBox Err.Description, vbExclamation, "Liquid Glass"
@@ -45,6 +103,7 @@ Public Sub LGRemove(control As IRibbonControl)
     sh.Tags.Delete PRESETKEY
     sh.Tags.Delete FILLKEY
     sh.Tags.Delete LINEKEY
+    If sh.Tags.Item(MATOPT) <> "" Then sh.Tags.Delete MATOPT
     Exit Sub
 Failed:
     MsgBox Err.Description, vbExclamation, "Liquid Glass"
@@ -101,11 +160,7 @@ Private Sub GetSelection(ByRef s As Slide, ByRef sh As Shape)
     If ActiveWindow.Selection.ShapeRange.Count <> 1 Then Err.Raise vbObjectError + 12, , "Select one text box."
     Set s = ActiveWindow.View.Slide
     Set sh = ActiveWindow.Selection.ShapeRange(1)
-    If sh.Type <> msoTextBox And sh.Type <> msoAutoShape Then Err.Raise vbObjectError + 13, , "Only ungrouped text boxes and rectangular text shapes are supported."
-    If sh.Type = msoAutoShape Then
-        If sh.AutoShapeType <> msoShapeRectangle And sh.AutoShapeType <> msoShapeRoundedRectangle Then Err.Raise vbObjectError + 14, , "Select a rectangle, rounded rectangle or text box."
-    End If
-    If sh.HasTextFrame <> msoTrue Then Err.Raise vbObjectError + 15, , "Select a shape with a text frame."
+    If sh.Type <> msoTextBox And sh.Type <> msoAutoShape And sh.Type <> msoFreeform Then Err.Raise vbObjectError + 13, , "Select an ungrouped closed shape or text box."
     If Abs(sh.Rotation) > 0.01 And Abs(sh.Rotation - 360) > 0.01 Then Err.Raise vbObjectError + 16, , "Rotated shapes are not supported in v0.1."
     Dim testShape As Shape
     Set testShape = s.Shapes(sh.ZOrderPosition)
@@ -137,15 +192,26 @@ Private Function GlassPicture(ByVal s As Slide, ByVal sh As Shape) As Shape
     Next i
 End Function
 
-Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean)
+Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean, Optional ByVal custom As String = "")
     Dim s As Slide, sh As Shape, clone As Slide, dr As SlideRange, pic As Shape
     Dim fs As Object, shell As Object, root As String, temp As String, bg As String, output As String, cmd As String
     Dim sw As Double, shgt As Double, scale As Double, imgW As Long, imgH As Long
     Dim x As Long, y As Long, w As Long, h As Long, z As Long, i As Long, status As Long
     Dim f As Long, seconds As Double, oldFill As Long, oldLine As Long, firstApply As Boolean
-    Dim savedErr As String, ownerKey As String
+    Dim savedErr As String, ownerKey As String, maskPath As String, matArgs As String
+    Dim maskShape As Shape, optical As Boolean, renderer As String
     On Error GoTo Failed
     GetSelection s, sh
+    optical = IsMaterial(material)
+    If optical Then
+        matArgs = MaterialArgs(custom)
+    Else
+        If material <> "clear" And material <> "frost" And material <> "blue" Then Err.Raise vbObjectError + 77, , "Unknown material"
+        If sh.Type = msoFreeform Then Err.Raise vbObjectError + 76, , "Use the material library for custom shapes."
+        If sh.Type = msoAutoShape Then
+            If sh.AutoShapeType <> msoShapeRectangle And sh.AutoShapeType <> msoShapeRoundedRectangle Then Err.Raise vbObjectError + 76, , "Use the material library for this shape."
+        End If
+    End If
     root = GetSetting(APPNAME, SECTION, "InstallRoot", "")
     If root = "" Then Err.Raise vbObjectError + 20, , "Run install.ps1 first."
     Set fs = CreateObject("Scripting.FileSystemObject")
@@ -156,6 +222,7 @@ Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean)
     scale = 2.5
     If sw * scale > 2400 Then scale = 2400 / sw
     If shgt * scale > 1600 Then scale = 1600 / shgt
+    If optical And sh.Width * sh.Height * scale * scale > 1500000 Then scale = Sqr(1500000 / (sh.Width * sh.Height))
     If flow And sh.Width * sh.Height * scale * scale > 650000 Then scale = Sqr(650000 / (sh.Width * sh.Height))
     imgW = CLng(sw * scale): imgH = CLng(shgt * scale)
     x = CLng(sh.Left * imgW / sw): y = CLng(sh.Top * imgH / shgt)
@@ -182,12 +249,47 @@ Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean)
     clone.Export bg, "PNG", imgW, imgH
     clone.Delete
     Set clone = Nothing
-    cmd = Q(root & "\.venv\Scripts\python.exe") & " " & Q(root & "\src\glass.py") & " " & Q(bg) & " " & Q(output)
+    If optical And sh.Type <> msoTextBox Then
+        Set dr = s.Duplicate: Set clone = dr(1)
+        For i = clone.Shapes.Count To 1 Step -1
+            If i <> z Then clone.Shapes(i).Delete
+        Next i
+        Set maskShape = clone.Shapes(1)
+        clone.FollowMasterBackground = msoFalse
+        clone.DisplayMasterShapes = msoFalse
+        clone.Background.Fill.Solid
+        clone.Background.Fill.ForeColor.RGB = RGB(0, 0, 0)
+        clone.Background.Fill.Transparency = 0
+        maskShape.Fill.Visible = msoTrue
+        maskShape.Fill.Solid
+        maskShape.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        maskShape.Fill.Transparency = 0
+        maskShape.Line.Visible = msoFalse
+        If maskShape.HasTextFrame = msoTrue Then maskShape.TextFrame.TextRange.Text = ""
+        On Error Resume Next
+        maskShape.Shadow.Visible = msoFalse
+        maskShape.ThreeD.Visible = msoFalse
+        maskShape.Glow.Radius = 0
+        maskShape.SoftEdge.Radius = 0
+        maskShape.Reflection.Type = 0
+        On Error GoTo Failed
+        maskPath = fs.BuildPath(temp, "mask.png")
+        clone.Export maskPath, "PNG", imgW, imgH
+        clone.Delete: Set clone = Nothing
+    End If
+    renderer = "\src\glass.py"
+    If optical Then renderer = "\src\materials.py"
+    cmd = Q(root & "\.venv\Scripts\python.exe") & " " & Q(root & renderer) & " " & Q(bg) & " " & Q(output)
     cmd = cmd & " " & CStr(x) & " " & CStr(y) & " " & CStr(w) & " " & CStr(h) & " --preset " & material
-    cmd = cmd & OptionArg("Strength", "--strength", "1", 0, 2)
-    cmd = cmd & OptionArg("Radius", "--radius", "auto", 0, 0.5)
-    cmd = cmd & OptionArg("Blur", "--blur", "auto", 0, 24)
-    cmd = cmd & OptionArg("Tint", "--tint", "auto", 0, 0.65)
+    If optical Then
+        cmd = cmd & matArgs
+        If maskPath <> "" Then cmd = cmd & " --mask " & Q(maskPath)
+    Else
+        cmd = cmd & OptionArg("Strength", "--strength", "1", 0, 2)
+        cmd = cmd & OptionArg("Radius", "--radius", "auto", 0, 0.5)
+        cmd = cmd & OptionArg("Blur", "--blur", "auto", 0, 24)
+        cmd = cmd & OptionArg("Tint", "--tint", "auto", 0, 0.65)
+    End If
     If flow Then
         seconds = Val(GetSetting(APPNAME, SECTION, "LoopSeconds", "2"))
         If seconds < 1 Or seconds > 4 Then seconds = 2
@@ -221,6 +323,12 @@ Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean)
     sh.Fill.Visible = msoFalse
     sh.Line.Visible = msoFalse
     sh.Tags.Add PRESETKEY, material
+    If optical Then
+        If custom = "" Then custom = "preset"
+        sh.Tags.Add MATOPT, custom
+    ElseIf sh.Tags.Item(MATOPT) <> "" Then
+        sh.Tags.Delete MATOPT
+    End If
     If flow Then
         sh.Tags.Add MODE, "flow"
     Else
@@ -242,6 +350,7 @@ Failed:
         sh.Line.Visible = oldLine
         sh.Tags.Delete MODE: sh.Tags.Delete PRESETKEY
         sh.Tags.Delete FILLKEY: sh.Tags.Delete LINEKEY
+        If sh.Tags.Item(MATOPT) <> "" Then sh.Tags.Delete MATOPT
     End If
     If Len(temp) > 0 Then
         If fs.FolderExists(temp) Then fs.DeleteFolder temp, True

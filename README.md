@@ -61,3 +61,13 @@ tests/ —— Python 测试和打包检查
 ## v0.2-dev：Linux WPS 优先、PowerPoint 双端适配
 
 WPS JS 适配器源码在 wps/，本地渲染桥在 src/bridge.py，安装/开发说明见 wps/README.md。PowerPoint 保留原有 VBA/PPAM 路线，共用同一个 Python 渲染核心和 PPTX 嵌入素材。WPS 开发加载项为源码 overlay，尚未在实际 WPS GUI 验收；不能宣称已经可直接安装。建议建立独立 Git 仓库 PPT-Liquid-Glass，使用单仓库维护核心、适配器、跨端测试。尚未创建远程仓库。
+
+## v0.3-dev · LIULI material library
+
+The shared material renderer is now in src/materials.py, with 12 presets,
+independent optical parameters and arbitrary closed-shape masks. New WPS
+and PowerPoint adapter callbacks and per-shape material metadata are
+included as experimental integrations. See demo/liuli/README.md for the
+parameter contract, actual 3-slide/18-sample catalog, instructions and
+test limitations. Previous materials and the earlier clarity benchmark
+are retained.

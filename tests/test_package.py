@@ -8,7 +8,7 @@ class PackageTest(unittest.TestCase):
         xml=E.parse(ROOT/"office/customUI.xml")
         source=(ROOT/"office/LiquidGlass.bas").read_text()
         callbacks=[e.get("onAction") for e in xml.iter() if e.get("onAction")]
-        self.assertEqual(len(callbacks),10)
+        self.assertEqual(len(callbacks),12)
         for c in callbacks:self.assertRegex(source,rf"Public Sub {c}\(control As IRibbonControl\)")
     def test_ribbon_zip(self):
         with tempfile.TemporaryDirectory() as d:

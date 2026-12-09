@@ -1,7 +1,8 @@
 /* Liquid Glass for WPS Presentation. Local-only renderer, native editable text. */
 (function(root){
 "use strict";
-const OWNER="LG_OWNER", MODE="LG_MODE", PRESET="LG_PRESET", FILL="LG_ORIGINAL_FILL_VISIBLE", LINE="LG_ORIGINAL_LINE_VISIBLE";
+const OWNER="LG_OWNER", MODE="LG_MODE", PRESET="LG_PRESET", FILL="LG_ORIGINAL_FILL_VISIBLE", LINE="LG_ORIGINAL_LINE_VISIBLE", MATOPT="LG_MATERIAL_OPTIONS";
+const MATERIALS=["crystal","thin","thick","diamond","amber","jade","amethyst","aquamarine","rose","aurora","smoke","satin"];
 let busy=false, options={strength:1, radius:null, blur:null, tint:null, duration:.65, loop:2};
 function getApp(){
     const app=root.Application || root.wps;
@@ -9,12 +10,39 @@ function getApp(){
     return app;
 }
 function tag(sh,key){return String(sh.Tags.Item(key)||"")}
+// Shared host-independent shape-tag format: key=value;key=value, "preset" for defaults.
+const MAT_RANGES={thickness:[.05,3],ior:[1,2.4],bevel:[.035,.5],roughness:[0,1],density:[0,2],dispersion:[0,.04],reflection:[0,1.5],radius:[0,.5]};
+function serializeMaterial(o){
+    if(!o||typeof o!=="object"||Array.isArray(o))throw Error("Invalid material options");
+    const entries=[];
+    for(const [k,v] of Object.entries(o)){
+        if(k==="color"||k==="color2"){if(typeof v!=="string"||!/^#[0-9a-f]{6}$/i.test(v))throw Error("Invalid color");}
+        else {const r=Object.prototype.hasOwnProperty.call(MAT_RANGES,k)?MAT_RANGES[k]:null;if(!r||typeof v!=="number"||!Number.isFinite(v)||v<r[0]||v>r[1])throw Error("Invalid property "+k);}
+        entries.push(k+"="+(typeof v==="number"?v.toFixed(8).replace(/0+$/,"").replace(/\.$/,""):v.toLowerCase()));
+    }
+    const result=entries.join(";")||"preset";
+    if(result.length>240)throw Error("Too many material options");
+    return result;
+}
+function readMaterial(v){
+    if(!v||v.toLowerCase()==="preset")return {};
+    const o={};
+    for(const pair of v.toLowerCase().split(";")){
+        const parts=pair.split("=");if(parts.length!==2)throw Error("Invalid material metadata");
+        const [k,x]=parts;
+        if(k!=="color"&&k!=="color2"&&!Object.prototype.hasOwnProperty.call(MAT_RANGES,k))throw Error("Unknown material property");
+        if(k!=="color"&&k!=="color2"&&!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(x))throw Error("Invalid numeric material metadata");
+        o[k]=k==="color"||k==="color2"?x:Number(x);
+    }
+    serializeMaterial(o);return o;
+}
+
 function selection(){
     const app=getApp(), win=app.ActiveWindow, sel=win.Selection, pres=app.ActivePresentation;
     if(!sel || !sel.ShapeRange || sel.ShapeRange.Count!==1)throw Error("请选中单个未分组的文本框。");
     const sh=sel.ShapeRange.Item(1), slide=win.View.Slide, z=Number(sh.ZOrderPosition);
-    if(![1,17].includes(Number(sh.Type)) || (Number(sh.Type)===1 && ![1,5].includes(Number(sh.AutoShapeType))))throw Error("仅支持文本框、矩形、圆角矩形。");
-    if(Number(sh.HasTextFrame)!==-1 || (Math.abs(Number(sh.Rotation))>.01 && Math.abs(Number(sh.Rotation)-360)>.01) || slide.Shapes.Item(z).Id!==sh.Id)throw Error("请选中未旋转、未分组的文本框。");
+    if(![1,5,17].includes(Number(sh.Type)))throw Error("仅支持单个封闭形状、自由曲线或文本框。");
+    if((Math.abs(Number(sh.Rotation))>.01 && Math.abs(Number(sh.Rotation)-360)>.01) || slide.Shapes.Item(z).Id!==sh.Id)throw Error("请选中未旋转、未分组的文本框。");
     return {app,win,pres,slide,sh,z,key:String(sh.Id)};
 }
 function owned(slide,key){
@@ -26,7 +54,7 @@ function geometry(c,flow){
     const W=Number(c.pres.PageSetup.SlideWidth),H=Number(c.pres.PageSetup.SlideHeight);
     const {Left:x,Top:y,Width:w,Height:h}=c.sh;
     if(x<0||y<0||x+w>W+.01||y+h>H+.01)throw Error("文本框必须完整位于幻灯片内。");
-    const scale=Math.min(2.5,2400/W,1600/H,flow?Math.sqrt(600000/(w*h)):Infinity);
+    const scale=Math.min(2.5,2400/W,1600/H,Math.sqrt((flow?600000:1500000)/(w*h)));
     const iw=Math.round(W*scale),ih=Math.round(H*scale);
     const a=Math.round(x*iw/W),b=Math.round(y*ih/H);
     const rect=[a,b,Math.round((x+w)*iw/W)-a,Math.round((y+h)*ih/H)-b];
@@ -58,16 +86,19 @@ function temporary(c){
     if(!fs.Exists(dir))throw Error("不能创建临时目录。");
     return {fs,dir,sep};
 }
-async function apply(preset,flow){
+async function apply(preset,flow,materialOptions={}){
     if(busy)throw Error("正在渲染，请稍候。");
     busy=true;
     let c,t,clone,pic,initial,mutated=false,committed=false,viewRestored=false;
     try{
         const cfg=await config();
         c=selection();
+        const optical=MATERIALS.includes(preset);
+        if(optical)serializeMaterial(materialOptions);
+        if(!optical&&(Number(c.sh.Type)===5||(Number(c.sh.Type)===1&&![1,5].includes(Number(c.sh.AutoShapeType)))))throw Error("请使用材质库为该轮廓渲染玻璃。");
         const g=geometry(c,flow);
         const docKey=String(c.pres.FullName||c.pres.Name||"");
-        initial={fill:c.sh.Fill.Visible,line:c.sh.Line.Visible,tags:Object.fromEntries([MODE,PRESET,FILL,LINE].map(k=>[k,tag(c.sh,k)]))};
+        initial={fill:c.sh.Fill.Visible,line:c.sh.Line.Visible,tags:Object.fromEntries([MODE,PRESET,FILL,LINE,MATOPT].map(k=>[k,tag(c.sh,k)]))};
         t=temporary(c);
         const bg=t.dir+t.sep+"background.png";
         startUndo(c);
@@ -76,11 +107,28 @@ async function apply(preset,flow){
         for(const old of owned(clone,c.key))old.Delete();
         clone.Export(bg,"PNG",g.iw,g.ih);
         clone.Delete();clone=null;
+        let maskPath;
+        if(optical&&Number(c.sh.Type)!==17){
+            // Isolate and recolor only the duplicate, never the original shape.
+            clone=c.pres.Slides.Range(c.slide.SlideIndex).Duplicate().Item(1);
+            for(let i=clone.Shapes.Count;i>=1;i--)if(i!==c.z)clone.Shapes.Item(i).Delete();
+            const sh=clone.Shapes.Item(1);
+            clone.FollowMasterBackground=0;clone.DisplayMasterShapes=0;
+            clone.Background.Fill.Solid();clone.Background.Fill.ForeColor.RGB=0;clone.Background.Fill.Transparency=0;
+            sh.Fill.Visible=-1;sh.Fill.Solid();sh.Fill.ForeColor.RGB=16777215;sh.Fill.Transparency=0;
+            sh.Line.Visible=0;
+            if(Number(sh.HasTextFrame)===-1)sh.TextFrame.TextRange.Text="";
+            best(()=>{sh.Shadow.Visible=0});best(()=>{sh.ThreeD.Visible=0});
+            best(()=>{sh.Glow.Radius=0});best(()=>{sh.SoftEdge.Radius=0});best(()=>{sh.Reflection.Type=0});
+            maskPath=t.dir+t.sep+"mask.png";
+            clone.Export(maskPath,"PNG",g.iw,g.ih);
+            clone.Delete();clone=null;
+        }
         restoreView(c);viewRestored=true;
-        const opts={strength:options.strength};
-        for(const k of ["radius","blur","tint"])if(options[k]!==null)opts[k]=options[k];
+        const opts=optical?{...materialOptions}:{strength:options.strength};
+        if(!optical)for(const k of ["radius","blur","tint"])if(options[k]!==null)opts[k]=options[k];
         if(flow){opts.fps=12;opts.frames=Math.max(8,Math.min(Math.round(options.loop*12),Math.floor(24000000/(g.rect[2]*g.rect[3]))))}
-        const res=await fetch(cfg.url,{method:"POST",headers:{"Content-Type":"application/json","X-Glass-Token":cfg.token},body:JSON.stringify({mode:flow?"flow":"static",preset,rect:g.rect,background:btoa(t.fs.readAsBinaryString(bg)),options:opts})});
+        const res=await fetch(cfg.url,{method:"POST",headers:{"Content-Type":"application/json","X-Glass-Token":cfg.token},body:JSON.stringify({mode:flow?"flow":"static",preset,rect:g.rect,background:btoa(t.fs.readAsBinaryString(bg)),options:opts,...(maskPath?{mask:btoa(t.fs.readAsBinaryString(maskPath))}:{})})});
         const result=await res.json();
         if(!res.ok||!result.asset)throw Error(result.error||"渲染失败。");
         if(result.suffix!==(flow?".gif":".png"))throw Error("输出格式不匹配。");
@@ -101,6 +149,7 @@ async function apply(preset,flow){
         }
         c.sh.Fill.Visible=0;c.sh.Line.Visible=0;
         c.sh.Tags.Add(PRESET,preset);c.sh.Tags.Add(MODE,flow?"flow":"static");
+        if(optical)c.sh.Tags.Add(MATOPT,serializeMaterial(materialOptions));else if(tag(c.sh,MATOPT))c.sh.Tags.Delete(MATOPT);
         committed=true;
         remove(c,pic);
     }finally{
@@ -146,8 +195,21 @@ root.LGClear=()=>run(()=>apply("clear",false));
 root.LGFrost=()=>run(()=>apply("frost",false));
 root.LGBlue=()=>run(()=>apply("blue",false));
 root.LGFlow=()=>run(()=>apply("clear",true));
-root.LGRefresh=()=>run(()=>{const c=selection(),p=tag(c.sh,PRESET).toLowerCase();if(!["clear","frost","blue"].includes(p))throw Error("请先应用玻璃。");return apply(p,tag(c.sh,MODE).toLowerCase()==="flow")});
-root.LGRemove=()=>run(()=>{if(busy)throw Error("正在渲染，请稍候。");const c=selection();if(!tag(c.sh,MODE))return;startUndo(c);c.sh.Fill.Visible=Number(tag(c.sh,FILL));c.sh.Line.Visible=Number(tag(c.sh,LINE));remove(c);for(const k of [MODE,PRESET,FILL,LINE])c.sh.Tags.Delete(k)});
+root.LGCrystal=()=>run(()=>apply("crystal",false));
+root.LGMaterial=()=>run(()=>{
+    const c=selection();
+    const preset=root.prompt("材质：crystal 水晶 / thin 薄玻璃 / thick 厚玻璃 / diamond 高折射 / amber 琥珀 / jade 翡翠 / amethyst 紫晶 / aquamarine 海蓝 / rose 玫瑰 / aurora 极光 / smoke 烟晶 / satin 磨砂",MATERIALS.includes(tag(c.sh,PRESET).toLowerCase())?tag(c.sh,PRESET).toLowerCase():"crystal");
+    if(preset===null)return;
+    if(!MATERIALS.includes(preset))throw Error("未知材质。");
+    const prior=tag(c.sh,PRESET).toLowerCase()===preset?JSON.stringify(readMaterial(tag(c.sh,MATOPT))):"";
+    const value=root.prompt("输入 JSON 参数（留 {} 使用预设）：thickness 厚度 0.05–3，ior 折射率 1–2.4，bevel 倒角 0.035–0.5，roughness 粗糙度 0–1，color/color2 色彩 #RRGGBB，density 吸收 0–2，dispersion 色散 0–0.04，reflection 反射 0–1.5，radius 文本框圆角 0–0.5。",prior||"{}");
+    if(value===null)return;
+    const opts=JSON.parse(value);
+    if(!opts||typeof opts!=="object"||Array.isArray(opts))throw Error("请输入 JSON 对象。");
+    return apply(preset,false,opts);
+});
+root.LGRefresh=()=>run(()=>{const c=selection(),p=tag(c.sh,PRESET).toLowerCase();if(!["clear","frost","blue",...MATERIALS].includes(p))throw Error("请先应用玻璃。");return apply(p,tag(c.sh,MODE).toLowerCase()==="flow",readMaterial(tag(c.sh,MATOPT)))});
+root.LGRemove=()=>run(()=>{if(busy)throw Error("正在渲染，请稍候。");const c=selection();if(!tag(c.sh,MODE))return;startUndo(c);c.sh.Fill.Visible=Number(tag(c.sh,FILL));c.sh.Line.Visible=Number(tag(c.sh,LINE));remove(c);for(const k of [MODE,PRESET,FILL,LINE,MATOPT])if(tag(c.sh,k))c.sh.Tags.Delete(k)});
 root.LGFade=()=>run(()=>native(10));
 root.LGZoom=()=>run(()=>native(48));
 root.LGShimmer=()=>run(()=>native(59));
@@ -163,5 +225,5 @@ root.LGSettings=()=>run(()=>{
     options=Object.assign({},options,next);
     report("参数已更新，请刷新材质。");
 });
-if(typeof module!=="undefined")module.exports={geometry,owned,selection,apply,native};
+if(typeof module!=="undefined")module.exports={geometry,owned,selection,apply,native,serializeMaterial,readMaterial};
 })(typeof window!=="undefined"?window:globalThis);

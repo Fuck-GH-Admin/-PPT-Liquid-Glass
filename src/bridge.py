@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from PIL import Image
 from glass import render, PRESETS
+from materials import PRESETS as OPTICAL_PRESETS, render_material
 
 MAX_BODY=22*1024*1024
 MAX_PIXELS=4_000_000
@@ -17,23 +18,38 @@ def render_request(data):
     if not isinstance(rect,list) or len(rect)!=4 or any(type(x)!=int for x in rect):
         raise ValueError("Invalid rectangle.")
     preset=data.get("preset","clear")
-    if preset not in PRESETS: raise ValueError("Invalid preset.")
-    raw=base64.b64decode(data["background"],validate=True)
-    if len(raw)>16*1024*1024: raise ValueError("Background too large.")
-    with Image.open(io.BytesIO(raw)) as im:
-        if im.format!="PNG" or im.width*im.height>MAX_PIXELS:
-            raise ValueError("Expected a bounded PNG.")
-        im.load()
+    optical=preset in OPTICAL_PRESETS
+    if not optical and preset not in PRESETS:raise ValueError("Invalid preset.")
+    def png_data(value):
+        raw=base64.b64decode(value,validate=True)
+        if len(raw)>16*1024*1024:raise ValueError("PNG too large.")
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format!="PNG" or im.width*im.height>MAX_PIXELS:raise ValueError("Expected a bounded PNG.")
+            im.load()
+        return raw
+    raw=png_data(data["background"])
+    mask=None
+    if data.get("mask") is not None:
+        if not optical:raise ValueError("Masks require a material-library preset.")
+        mask=png_data(data["mask"])
+        if len(raw)+len(mask)>16*1024*1024:raise ValueError("Combined images too large.")
     opt=data.get("options",{})
-    if not isinstance(opt,dict): raise ValueError("Invalid options.")
-    for k in opt:
-        if k not in ("strength","radius","blur","tint","frames","fps"): raise ValueError("Unknown option.")
-        if type(opt[k]) not in (int,float): raise ValueError("Invalid numeric option.")
+    if not isinstance(opt,dict):raise ValueError("Invalid options.")
+    if not optical:
+        for k in opt:
+            if k not in ("strength","radius","blur","tint","frames","fps"):raise ValueError("Unknown option.")
+            if type(opt[k]) not in (int,float):raise ValueError("Invalid numeric option.")
     suffix=".gif" if data["mode"]=="flow" else ".png"
     with tempfile.TemporaryDirectory(prefix="liquidglass-") as d:
-        bg=Path(d)/"background.png"; out=Path(d)/("glass"+suffix)
+        bg=Path(d)/"background.png";out=Path(d)/("glass"+suffix)
         bg.write_bytes(raw)
-        render(bg,out,rect,preset=preset,**opt)
+        if optical:
+            args=opt.copy();frames=args.pop("frames",24);fps=args.pop("fps",12)
+            maskfile=None
+            if mask is not None:
+                maskfile=Path(d)/"mask.png";maskfile.write_bytes(mask)
+            render_material(bg,out,rect,preset,args,maskfile,frames,fps)
+        else:render(bg,out,rect,preset=preset,**opt)
         return {"asset":base64.b64encode(out.read_bytes()).decode("ascii"),"suffix":suffix}
 
 def local_origin(origin):

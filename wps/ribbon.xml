@@ -2,6 +2,8 @@
 <customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃材质">
+      <button id="lgCrystal" label="水晶玻璃" size="large" onAction="LGCrystal"/>
+      <button id="lgMaterial" label="琉璃材质库" size="large" onAction="LGMaterial"/>
       <button id="lgClear" label="透明玻璃" size="large" onAction="LGClear" screentip="从底层内容渲染透明玻璃"/>
       <button id="lgFrost" label="磨砂玻璃" onAction="LGFrost"/>
       <button id="lgBlue" label="科技蓝玻璃" onAction="LGBlue"/>

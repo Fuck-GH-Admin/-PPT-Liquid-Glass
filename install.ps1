@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root "src") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root "office") -Force | Out-Null
 Copy-Item (Join-Path $source "src\glass.py") (Join-Path $root "src\glass.py") -Force
+Copy-Item (Join-Path $source "src\materials.py") (Join-Path $root "src\materials.py") -Force
 Copy-Item (Join-Path $source "office\*") (Join-Path $root "office") -Force
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (!(Test-Path $python)) {
@@ -16,7 +17,7 @@ if (!(Test-Path $python)) {
     else { throw "Python 3.10+ is required. Install it from python.org." }
     if ($LASTEXITCODE -ne 0) { throw "Could not create the project venv." }
 }
-& $python -m pip install "numpy>=1.26,<3" "Pillow>=10,<13"
+& $python -m pip install "numpy>=1.26,<3" "Pillow>=10,<13" "scipy>=1.11,<2"
 if ($LASTEXITCODE -ne 0) { throw "Could not install renderer dependencies." }
 $raw = Join-Path $root "LiquidGlass.raw.ppam"
 $final = Join-Path $root "LiquidGlass.ppam"

@@ -1,15 +1,21 @@
 /* Mocked host integration: real JS control logic, simulated WPS objects. */
 const assert=require("node:assert/strict");
-const {apply,native,geometry}=require("../wps/main.js");
+const {apply,native,geometry,serializeMaterial,readMaterial}=require("../wps/main.js");
 function mock(){
-    let id=1, current, files=new Map(), alerts=[], effects=[], clones=0;
+    let id=1, current, files=new Map(), alerts=[], effects=[], clones=0,maskExports=0;
     const tagset=()=>{let m=new Map();return {Item:k=>m.get(k)||"",Add:(k,v)=>m.set(k,v),Delete:k=>m.delete(k)}};
     function slide(){
         let arr=[];
-        const s={SlideID:21,SlideIndex:1,Delete(){clones--},Export(path){files.set(path,"test PNG")}};
+        const s={SlideID:21,SlideIndex:1,Background:{Fill:{Solid(){},ForeColor:{RGB:0}}},Delete(){clones--},Export(path){
+            if(path.endsWith("mask.png")){
+                assert.equal(this.Shapes.Count,1);assert.equal(this.FollowMasterBackground,0);assert.equal(this.DisplayMasterShapes,0);
+                const shape=this.Shapes.Item(1);assert.equal(shape.Fill.ForeColor.RGB,16777215);assert.equal(shape.Line.Visible,0);
+                assert.equal(shape.TextFrame.TextRange.Text,"");maskExports++;files.set(path,"test MASK");
+            }else files.set(path,"test PNG");
+        }};
         s.Shapes={get Count(){return arr.length},Item:i=>arr[i-1],AddPicture:(p,l,save,x,y,w,h)=>add(13,x,y,w,h)};
         function add(type,x,y,w,h){
-            let o={Id:id++,Type:type,AutoShapeType:1,HasTextFrame:-1,Rotation:0,Left:x,Top:y,Width:w,Height:h,Fill:{Visible:-1},Line:{Visible:-1},Tags:tagset(),get ZOrderPosition(){return arr.indexOf(o)+1},Delete(){arr.splice(arr.indexOf(o),1)},ZOrder(n){assert.equal(n,3);let i=arr.indexOf(o);if(i>0){arr[i]=arr[i-1];arr[i-1]=o}},Select(){current=o}};
+            let o={Id:id++,Type:type,AutoShapeType:1,HasTextFrame:-1,Rotation:0,Left:x,Top:y,Width:w,Height:h,Fill:{Visible:-1,Solid(){},ForeColor:{RGB:1}},Line:{Visible:-1},TextFrame:{TextRange:{Text:"original"}},Shadow:{},ThreeD:{},Glow:{},SoftEdge:{},Reflection:{},Tags:tagset(),get ZOrderPosition(){return arr.indexOf(o)+1},Delete(){arr.splice(arr.indexOf(o),1)},ZOrder(n){assert.equal(n,3);let i=arr.indexOf(o);if(i>0){arr[i]=arr[i-1];arr[i-1]=o}},Select(){current=o}};
             arr.push(o);return o;
         }
         s.add=add;
@@ -24,10 +30,14 @@ function mock(){
     global.LG_CONFIG={url:"http://127.0.0.1:38961/render",token:"test"};
     global.alert=x=>alerts.push(x);
     global.fetch=async(url,args)=>{let d=JSON.parse(args.body);assert.equal(d.background,btoa("test PNG"));return {ok:true,json:async()=>({asset:btoa("sample image"),suffix:d.mode==="flow"?".gif":".png"})}};
-    return {s,sh,bg,effects,files,alerts,get clones(){return clones}};
+    return {s,sh,bg,effects,files,alerts,get clones(){return clones},get maskExports(){return maskExports}};
 }
 (async()=>{
     const m=mock();
+    const props={thickness:1.2,ior:1.55,color:"#54BB9A"};
+    assert.deepEqual(readMaterial(serializeMaterial(props).toUpperCase()),{...props,color:"#54bb9a"});
+    assert.throws(()=>serializeMaterial({ior:100}));
+    assert.throws(()=>readMaterial("__proto__=1"));
     await apply("clear",false);
     assert.equal(m.s.Shapes.Count,3);assert.equal(m.s.Shapes.Item(2).Tags.Item("LG_OWNER"),String(m.sh.Id));
     assert.equal(m.sh.Fill.Visible,0);assert.equal(m.clones,0);assert.equal(m.files.size,0);
@@ -35,6 +45,22 @@ function mock(){
     assert.equal(m.s.Shapes.Count,3);assert.equal(m.sh.Tags.Item("LG_MODE"),"flow");
     native(48);assert.deepEqual(m.effects.map(e=>[e.kind,e.trigger]),[[48,1],[48,2]]);
     await global.LGRemove();assert.equal(m.s.Shapes.Count,2);assert.equal(m.sh.Fill.Visible,-1);assert.equal(m.sh.Line.Visible,-1);
+    await apply("amber",false,props);
+    assert.equal(m.sh.Tags.Item("LG_MATERIAL_OPTIONS"),"thickness=1.2;ior=1.55;color=#54bb9a");
+    await global.LGRefresh();
+    assert.equal(m.s.Shapes.Count,3);
+    await global.LGRemove();
+    assert.equal(m.s.Shapes.Count,2);
+    m.sh.Type=5;
+    const fetchBefore=global.fetch;
+    global.fetch=async(url,args)=>{
+        const d=JSON.parse(args.body);assert.equal(d.mask,btoa("test MASK"));assert.equal(d.preset,"aurora");
+        return fetchBefore(url,args);
+    };
+    await apply("aurora",false,{color:"#c7a0e5"});
+    assert.equal(m.maskExports,1);assert.equal(m.sh.TextFrame.TextRange.Text,"original");assert.equal(m.clones,0);
+    assert.equal(m.sh.Fill.ForeColor.RGB,1);assert.equal(m.s.Shapes.Count,3);
+    await global.LGRemove();m.sh.Type=17;
     global.fetch=async()=>({ok:false,json:async()=>({error:"mock render failed"})});
     await assert.rejects(()=>apply("clear",false),/mock render failed/);
     assert.equal(m.s.Shapes.Count,2);assert.equal(m.sh.Fill.Visible,-1);assert.equal(m.clones,0);assert.equal(m.files.size,0);
