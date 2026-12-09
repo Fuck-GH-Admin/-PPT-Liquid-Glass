@@ -18,8 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: main
+          fetch-depth: 1
       - name: Prepare evidence directory
-        run: mkdir -p wps-evidence
+        run: |
+          mkdir -p wps-evidence
+          git rev-parse HEAD | tee wps-evidence/tested-commit.txt
       - name: Install virtual desktop dependencies
         timeout-minutes: 3
         run: |
