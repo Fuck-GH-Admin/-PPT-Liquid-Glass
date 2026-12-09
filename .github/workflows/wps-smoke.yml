@@ -1,0 +1,57 @@
+name: WPS Linux playback smoke (experimental)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/wps-smoke.yml'
+      - 'tests/wps/**'
+permissions:
+  contents: read
+concurrency:
+  group: wps-linux-smoke
+  cancel-in-progress: false
+jobs:
+  playback:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare evidence directory
+        run: mkdir -p wps-evidence
+      - name: Install virtual desktop dependencies
+        timeout-minutes: 3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox wmctrl xdotool x11-utils imagemagick dbus-x11 fonts-dejavu-core fonts-noto-cjk python3-pil python3-numpy
+      - name: Fetch pinned WPS Linux package
+        timeout-minutes: 3
+        env:
+          WPS_URL: https://pubwps-wps365-obs.wpscdn.cn/download/Linux/29183/wps-office_12.1.2.29183.AK.preread.sw.365_807309_amd64.deb
+          WPS_SHA256: 10c5107e63aa99a725eff881a7e36760df80077984a252e054db5aac71bc6cfc
+        run: |
+          set -euxo pipefail
+          curl --fail --location --retry 1 --connect-timeout 15 --max-time 145 "$WPS_URL" -o "$RUNNER_TEMP/wps-office.deb"
+          echo "$WPS_SHA256  $RUNNER_TEMP/wps-office.deb" | sha256sum -c -
+          dpkg-deb -f "$RUNNER_TEMP/wps-office.deb" Package Version Architecture | tee wps-evidence/package.txt
+          test "$(dpkg-deb -f "$RUNNER_TEMP/wps-office.deb" Architecture)" = amd64
+      - name: Install WPS in disposable runner
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install -y "$RUNNER_TEMP/wps-office.deb"
+          command -v wpp
+      - name: Open actual WPS and capture slideshow
+        timeout-minutes: 2
+        run: |
+          xvfb-run -a -s "-screen 0 1600x900x24 -nolisten tcp" dbus-run-session -- bash tests/wps/playback.sh
+      - name: Evaluate actual captured frames
+        run: /usr/bin/python3 tests/wps/check_frames.py
+      - name: Upload diagnostics (no WPS binaries or user data)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-linux-playback-evidence
+          path: wps-evidence/
+          retention-days: 3
+          if-no-files-found: warn
