@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.ppam
+wps/config.js
+node_modules/
+wps-addon-build/
+wps-addon-publish/
+liquidglass-local.js

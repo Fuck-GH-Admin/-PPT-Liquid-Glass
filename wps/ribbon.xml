@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
+  <ribbon><tabs><tab id="lgTab" label="液态玻璃">
+    <group id="lgMaterials" label="玻璃材质">
+      <button id="lgClear" label="透明玻璃" size="large" onAction="LGClear" screentip="从底层内容渲染透明玻璃"/>
+      <button id="lgFrost" label="磨砂玻璃" onAction="LGFrost"/>
+      <button id="lgBlue" label="科技蓝玻璃" onAction="LGBlue"/>
+      <button id="lgFlow" label="流动玻璃" size="large" onAction="LGFlow" screentip="嵌入循环折射动画"/>
+    </group>
+    <group id="lgAnimation" label="原生动画">
+      <button id="lgFade" label="淡入" onAction="LGFade"/>
+      <button id="lgZoom" label="缩放入场" onAction="LGZoom"/>
+      <button id="lgShimmer" label="呼吸缩放" onAction="LGShimmer"/>
+    </group>
+    <group id="lgControl" label="参数与维护">
+      <button id="lgSettings" label="材质参数" onAction="LGSettings"/>
+      <button id="lgRefresh" label="刷新底图" onAction="LGRefresh"/>
+      <button id="lgRemove" label="移除玻璃" onAction="LGRemove"/>
+    </group>
+  </tab></tabs></ribbon>
+</customUI>
