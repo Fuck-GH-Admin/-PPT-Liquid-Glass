@@ -1,0 +1,116 @@
+{
+  "base_commit": "9049a213dcfa07ca277dd7f056b562856c8b5d6cb76f913bf53f8d8d9b459fad",
+  "geometry": [
+    [
+      65,
+      126,
+      465,
+      148
+    ],
+    [
+      558,
+      126,
+      148,
+      148
+    ]
+  ],
+  "variants": [
+    {
+      "id": "A",
+      "name": "Original v0.3",
+      "parameters": null
+    },
+    {
+      "id": "B",
+      "name": "Soft curve",
+      "parameters": {
+        "power": 4.0,
+        "band": 0.22,
+        "peak": null,
+        "dual": false,
+        "mirror": 0.0,
+        "blur": 0.0
+      }
+    },
+    {
+      "id": "C",
+      "name": "Polished crystal",
+      "parameters": {
+        "power": 2.6,
+        "band": 0.34,
+        "peak": 0.17,
+        "dual": true,
+        "mirror": 0.18,
+        "blur": 0.0
+      }
+    },
+    {
+      "id": "D",
+      "name": "Luminous clear",
+      "parameters": {
+        "power": 2.7,
+        "band": 0.31,
+        "peak": 0.155,
+        "dual": true,
+        "mirror": 0.26,
+        "blur": 0.016
+      }
+    }
+  ],
+  "peak_estimates": {
+    "light": [
+      {
+        "variant": "A",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "B",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "C",
+        "peak_displacement_over_short_side": 0.17
+      },
+      {
+        "variant": "D",
+        "peak_displacement_over_short_side": 0.155
+      }
+    ],
+    "color": [
+      {
+        "variant": "A",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "B",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "C",
+        "peak_displacement_over_short_side": 0.17
+      },
+      {
+        "variant": "D",
+        "peak_displacement_over_short_side": 0.155
+      }
+    ],
+    "dark": [
+      {
+        "variant": "A",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "B",
+        "peak_displacement_over_short_side": 0.1284
+      },
+      {
+        "variant": "C",
+        "peak_displacement_over_short_side": 0.17
+      },
+      {
+        "variant": "D",
+        "peak_displacement_over_short_side": 0.155
+      }
+    ]
+  }
+}
