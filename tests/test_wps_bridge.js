@@ -27,7 +27,7 @@ try:server.serve_forever()
 finally:state.close();server.server_close()
 `;
 async function exercise({url,token,bg,mask}){
-    const {s,sh,files,alerts}=mock();
+    const {s,sh,files,alerts,win,pages}=mock();
     sh.Type=5;sh.Left=16;sh.Top=20;sh.Width=48;sh.Height=24;
     global.Application.ActivePresentation.PageSetup={SlideWidth:160,SlideHeight:96};
     const duplicate=s.Duplicate;
@@ -88,12 +88,19 @@ async function exercise({url,token,bg,mask}){
     assert.equal(mat.file.slice(1,4),"PNG");
     await LGRefresh();
     assert.equal(replies.at(-1).cached,true);
+    const unrotated=mat.file;
+    group.Rotation=30;
+    await LGRefresh();
+    assert.equal(requests.at(-1).rotation,30);assert.equal(replies.at(-1).rotation,30);
+    assert.equal(replies.at(-1).cached,false);assert.ok(unrotated!==mat.file);
     await LGStudio();
+    assert.equal(requests.at(-2).rotation,30);assert.equal(group.Rotation,30);
     assert.equal(sh.Tags.Item("LG_PRESET"),"rose");
     assert.equal(readMaterial(sh.Tags.Item("LG_MATERIAL_OPTIONS")).light,105);
     await LGReadable();
     assert.equal(groupMembers(group).mat,mat);
     assert.equal(readMaterial(sh.Tags.Item("LG_MATERIAL_OPTIONS")).readable,1);
+    group.Rotation=0;
     await LGFusion();
     assert.equal(groupMembers(s.Shapes.Item(2)).mat.file.slice(0,3),"GIF");
     assert.equal(sh.Tags.Item("LG_MODE"),"fusion");
@@ -109,8 +116,20 @@ async function exercise({url,token,bg,mask}){
     assert.equal(groupMembers(s.Shapes.Item(2)).mat.file.slice(0,3),"GIF");
     await LGRemove();
     assert.equal(s.Shapes.Item(2),sh);assert.equal(files.size,0);assert.deepEqual(alerts,[]);
+    sh.Type=17;sh.Left=12;sh.Top=32;sh.Width=50;sh.Height=24;
+    sh.Select();await LGQuickJade();const lo=s.Shapes.Item(2);
+    const card=s.add(17,72,32,50,24);
+    card.Select();await LGQuickAmber();lo.Select(0);
+    await LGPair();
+    assert.deepEqual(alerts,[]);assert.equal(requests.at(-1).mode,"pair");
+    assert.equal(win.View.Slide,pages[1]);assert.equal(s.Shapes.Item(2),lo);
+    const packed=pages[1].Shapes.Item(2);
+    const gif=Buffer.from(packed.GroupItems.Item(1).file,"latin1");
+    assert.equal(gif.toString("ascii",0,3),"GIF");
+    assert.deepEqual([gif.readUInt16LE(6),gif.readUInt16LE(8)],[275,60]);
+    assert.equal(packed.GroupItems.Count,3);assert.equal(files.size,0);
     assert.equal(scripts,1);
-    console.log("WPS simulated host + HTTP bridge and editor passed - masked static, cache, edit, readability, fusion preview + apply, remove");
+    console.log("WPS simulated host + HTTP bridge and editor passed - masked static, cache, rotation, edit, readability, fusion preview + apply, remove, paired GIF");
 }
 (async()=>{
     const child=spawn(process.env.LG_PYTHON||"python3",["-c",service],{

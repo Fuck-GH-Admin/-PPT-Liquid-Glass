@@ -9,6 +9,8 @@ on:
       - 'wps/**'
       - 'tests/*.py'
       - 'tools/audit_groups.py'
+      - 'tools/motion_probe.py'
+      - 'demo/v05/**'
       - 'demo/v04/**'
       - 'tests/*.js'
       - 'install.ps1'

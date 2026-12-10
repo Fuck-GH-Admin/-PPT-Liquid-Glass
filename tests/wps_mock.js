@@ -7,19 +7,23 @@ function range(items){
 }
 function tags(){
     const map=new Map();
-    return {map,Item:k=>map.get(k)||"",Add:(k,v)=>map.set(k,v),Delete:k=>map.delete(k)};
+    return {map,get Count(){return map.size},Name:i=>[...map.keys()][i-1],Item:k=>map.get(k)||"",Add:(k,v)=>map.set(k,v),Delete:k=>map.delete(k)};
 }
 function mock({arrayBuffer=true,returnsSlideRange=true}={}){
-    let id=1, selection=[], clones=0, maskExports=0, copy;
+    let id=1, selection=[], clones=0, maskExports=0, nextSlide=21;
+    const pages=[];
     const files=new Map(),alerts=[],effects=[],calls=[],snapshots=[],faults={};
     function slide(){
         const shapes=[];
-        const s={SlideID:21,SlideIndex:1,Background:{Fill:{Solid(){},ForeColor:{RGB:0}}},Delete(){clones--},
+        const s={SlideID:nextSlide++,get SlideIndex(){return pages.indexOf(this)+1},
+            Background:{Fill:{Solid(){},ForeColor:{RGB:0}}},
+            Delete(){assert.ok(this.SlideIndex>0);pages.splice(this.SlideIndex-1,1);clones--},
             Export(path){
                 if(path.endsWith("mask.png")){
                     assert.equal(this.Shapes.Count,1);assert.equal(this.FollowMasterBackground,0);assert.equal(this.DisplayMasterShapes,0);
                     let shape=this.Shapes.Item(1);
                     if(shape.Type===6){
+                        assert.equal(shape.Rotation,0);
                         assert.equal(shape.GroupItems.Item(1).Visible,0);shape=shape.GroupItems.Item(2);
                     }
                     assert.equal(shape.Fill.ForeColor.RGB,16777215);assert.equal(shape.Line.Visible,0);
@@ -29,10 +33,17 @@ function mock({arrayBuffer=true,returnsSlideRange=true}={}){
                     files.set(path,faults.background||"\x89test PNG");
                 }
             }};
-        s.TimeLine={MainSequence:range(effects),InteractiveSequences:range([])};
-        s.TimeLine.MainSequence.AddEffect=(sh,kind,level,trigger)=>{
-            const e={Shape:sh,kind,trigger,Timing:{},Behaviors:{Count:0},Delete(){effects.splice(effects.indexOf(e),1)}};
-            effects.push(e);return e;
+        const timeline=s.SlideID===21?effects:[];
+        s.TimeLine={MainSequence:range(timeline),InteractiveSequences:range([])};
+        s.TimeLine.MainSequence.AddEffect=(sh,kind,level,trigger,index)=>{
+            assert.equal(level,0);assert.equal(index,-1);
+            const e={Shape:sh,kind,trigger,EffectType:kind,EffectParameters:{},
+                get Index(){return timeline.indexOf(this)+1},
+                Timing:{TriggerType:trigger,TriggerDelayTime:0,AutoReverse:0},
+                Behaviors:range(kind===59?[{Type:3,ScaleEffect:{}}]:[]),
+                Delete(){assert.ok(this.Index>0);timeline.splice(this.Index-1,1)}};
+            timeline.push(e);
+            return faults.animation?faults.animation(e,timeline):e;
         };
         function shape(type,x,y,w,h){
             const o={Id:id++,Type:type,AutoShapeType:1,HasTextFrame:-1,Rotation:0,Left:x,Top:y,Width:w,Height:h,Visible:-1,
@@ -84,24 +95,25 @@ function mock({arrayBuffer=true,returnsSlideRange=true}={}){
             return {...range(items),Group(){
                 if(faults.group){faults.group--;throw Error("group failed")}
                 if(faults.fakeGroup)return {Type:6};
-                const [mat,source]=items;
-                assert.equal(source.ZOrderPosition,mat.ZOrderPosition+1);
-                const group=attach(shape(6,source.Left,source.Top,source.Width,source.Height),items);
-                shapes.splice(mat.ZOrderPosition-1,2,group);
+                const [mat,source]=items, box=items.length===3?mat:source;
+                items.forEach((member,i)=>assert.equal(member.ZOrderPosition,mat.ZOrderPosition+i));
+                const group=attach(shape(6,box.Left,box.Top,box.Width,box.Height),items);
+                shapes.splice(mat.ZOrderPosition-1,items.length,group);
                 return faults.missingResult?undefined:group;
             }};
         };
         s.Duplicate=()=>{
-            clones++;copy=slide();
+            clones++;const copy=slide();pages.splice(s.SlideIndex,0,copy);
             for(const o of shapes)copy.paste(o);
             return returnsSlideRange?range([copy]):null;
         };
         return s;
     }
     const s=slide(), bg=s.add(13,0,0,960,540), sh=s.add(17,100,100,300,150);
-    sh.Select();
-    const win={Selection:{get ShapeRange(){return range(selection)}},View:{Slide:s,GotoSlide(){}}};
-    const slides={get Count(){return 1+clones},Item:i=>i===2?copy:s};
+    pages.push(s);sh.Select();
+    const slides=range(pages);
+    const win={Selection:{get ShapeRange(){return range(selection)}},
+        View:{Slide:s,GotoSlide(i){if(faults.goto)throw Error("cannot switch");selection=[];this.Slide=slides.Item(i)}}};
     function removeEntry(p){
         assert.ok(![...files.keys()].some(k=>k.startsWith(p+"/")));
         return files.delete(p);
@@ -125,10 +137,13 @@ function mock({arrayBuffer=true,returnsSlideRange=true}={}){
         if(!["poll","cancel"].includes(d.mode))assert.equal(d.background,btoa("\x89test PNG"));
         if(faults.fetch)return faults.fetch(d);
         const [x,y,w,h]=d.rect;
-        return {ok:true,json:async()=>({asset:btoa("asset "+calls.length),
-            suffix:["flow","fusion"].includes(d.mode)?".gif":".png",bounds:[x,y,x+w,y+h]})};
+        const size=i=>Math.max(d.rect[i]+d.rect[i+2],d.second[i]+d.second[i+2])-Math.min(d.rect[i],d.second[i]);
+        const word=n=>String.fromCharCode(n&255,n>>8);
+        const bytes=d.mode==="pair"?"GIF89a"+word(size(0))+word(size(1)):"asset "+calls.length;
+        return {ok:true,json:async()=>({rotation:d.rotation,asset:btoa(bytes),
+            suffix:["flow","fusion","pair"].includes(d.mode)?".gif":".png",bounds:[x,y,x+w,y+h]})};
     };
-    return {s,sh,bg,effects,files,alerts,win,faults,calls,snapshots,get selected(){return selection},
+    return {s,sh,bg,pages,addSlide(){const more=slide();pages.push(more);return more},effects,files,alerts,win,faults,calls,snapshots,get selected(){return selection},
         get clones(){return clones},get maskExports(){return maskExports}};
 }
 module.exports={mock};

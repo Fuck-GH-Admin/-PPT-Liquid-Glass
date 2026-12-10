@@ -9,9 +9,15 @@ from collections import Counter
 from urllib.parse import unquote, urlsplit
 from zipfile import BadZipFile, ZipFile
 
+if __package__:
+    from .motion_probe import describe
+else:
+    from motion_probe import describe
+
 SHAPES = {"sp", "pic", "grpSp", "graphicFrame", "cxnSp", "contentPart"}
 GROUP_NAME = re.compile(r"^(?:Liquid Glass \d+|琉璃\s*·\s*[0-9a-f]{8})", re.I)
 MATERIAL_NAME = re.compile(r"^(?:Glass Material \d+|琉璃\s*·\s*材质\s*[0-9a-f]{8})", re.I)
+PAIR_NAME = re.compile(r"^LIULI Pair(?: [0-9]+)?$", re.I)
 IDENT = {"LG_ROLE", "LG_INSTANCE", "LG_VERSION"}
 
 
@@ -97,7 +103,7 @@ def check_image(archive, part, rels, node, source_tags):
             pass
     mode = source_tags.get("LG_MODE", "").lower()
     if header == b"\x89PNG\r\n\x1a\n":
-        if mode in {"flow", "fusion"}:
+        if mode in {"flow", "fusion", "pair"}:
             raise ValueError("动图材质被保存成静态 PNG")
     elif header[:6] in {b"GIF87a", b"GIF89a"}:
         if local(node.tag) != "pic" or mode == "static":
@@ -127,6 +133,10 @@ def check_tags(items, fail, warn, require_tags):
         fail("组件标识格式错误或组成员标识不一致")
         return "invalid"
     source = items[2]["tags"]
+    if source.get("LG_STYLE_ID") and not re.fullmatch("[0-9A-Fa-f]{32}",source["LG_STYLE_ID"]):
+        fail("样式关联标识无效")
+    if any(i["tags"].get("LG_STYLE_ID") for i in items[:2]):
+        fail("样式关联标识应保存在源对象")
     if (source.get("LG_MODE", "").lower() not in {"static", "flow", "fusion"}
             or not source.get("LG_PRESET")
             or any(source.get(key) not in {"0", "-1"}
@@ -176,12 +186,38 @@ def inspect_slide(archive, part, index, report, require_tags):
             if "spid" in target.attrib and target.get("spid") not in ids:
                 error(f"动画或触发器引用不存在的形状 {target.get('spid')}")
 
+    effects = describe(timing)
+    report["effects"].extend(dict(e,slide=index) for e in effects)
     assigned = set()
     for group, frame in objects.items():
         if local(group.tag) != "grpSp":
             continue
         children = [item for item in group if local(item.tag) in SHAPES]
         members = [objects[item] for item in children if item in objects]
+        if PAIR_NAME.fullmatch(frame["name"]) and not IDENT.intersection(frame["tags"]):
+            assigned.add(group)
+            assigned.update(children)
+            pair = dict(frame, slide=index, part=part, members=members,
+                        animated=frame["id"] in targets, media=None)
+            report["pairs"].append(pair)
+            label = f"双卡组 {frame['id']} "
+            if [local(x.tag) for x in children] != ["pic","sp","sp"] or len(members) != 3:
+                error(label + "需要底部 GIF 和上方两个文本框")
+                continue
+            if any(i["tags"] for i in [frame, *members]):
+                error(label + "仍有原组件标签")
+            if any(i["id"] in targets for i in members):
+                error(label + "动画不应单独绑定文字或图片")
+            for obj in children[1:]:
+                meta = obj.find("./{*}nvSpPr/{*}cNvSpPr")
+                if (meta is None or meta.get("txBox") not in {"1","true"}
+                        or obj.find("./{*}txBody") is None):
+                    error(label + "文字层没有保留为原生文本框")
+            try:
+                pair["media"] = check_image(archive,part,rels,children[0],{"LG_MODE":"PAIR"})
+            except ValueError as exc:
+                error(label + str(exc))
+            continue
         # Do not mistake an enclosing design group or an arbitrary photo caption
         # for a glass group. A host name is a fallback when tags are lost.
         if not (IDENT.intersection(frame["tags"]) or GROUP_NAME.match(frame["name"])
@@ -223,8 +259,8 @@ def inspect_slide(archive, part, index, report, require_tags):
                 report["warnings"].append(f"第 {index} 页，形状 {item['id']} 可能是未迁移的旧版组件")
 
 
-def audit(path, *, expect=None, expect_animated=None, require_tags=False):
-    report = {"slides": 0, "groups": [], "errors": [], "warnings": []}
+def audit(path, *, expect=None, expect_animated=None, require_tags=False, expect_pairs=None, expect_linked=None):
+    report = {"slides": 0, "groups": [], "pairs": [], "effects": [], "errors": [], "warnings": []}
     with ZipFile(path) as archive:
         parts = slides(archive)
         report["slides"] = len(parts)
@@ -241,7 +277,17 @@ def audit(path, *, expect=None, expect_animated=None, require_tags=False):
             report["warnings"].append(f"{n} 个组共用标识 {uid}，复制后请刷新副本")
     if expect is not None and count != expect:
         report["errors"].append(f"预期 {expect} 个玻璃组，找到 {count} 个")
-    if expect is None and not count:
+    links = Counter(group["members"][1]["tags"].get("LG_STYLE_ID","").upper()
+                    for group in groups if len(group["members"]) == 2)
+    links.pop("",None)
+    report["styles"] = dict(links)
+    report["linked"] = sum(links.values())
+    report["pair_count"] = len(report["pairs"])
+    if expect_linked is not None and report["linked"] != expect_linked:
+        report["errors"].append(f"预期 {expect_linked} 个已关联组件，找到 {report['linked']} 个")
+    if expect_pairs is not None and report["pair_count"] != expect_pairs:
+        report["errors"].append(f"预期 {expect_pairs} 个双卡组合，找到 {report['pair_count']} 个")
+    if expect is None and not count and not report["pairs"]:
         report["errors"].append("未识别到玻璃组。若 WPS 丢失标签且组与材质均改名，无法可靠识别")
     if expect_animated is not None and animated != expect_animated:
         report["errors"].append(f"预期 {expect_animated} 个有动画的组，找到 {animated} 个")
@@ -253,12 +299,15 @@ def main(argv=None):
     parser.add_argument("pptx")
     parser.add_argument("--expect", type=int, help="要求玻璃组总数恰好等于此值")
     parser.add_argument("--expect-animated", type=int, help="要求带原生动画的玻璃组总数恰好等于此值")
+    parser.add_argument("--expect-pairs", type=int, help="要求独立三层双卡组合的总数")
+    parser.add_argument("--expect-linked", type=int, help="要求保有样式关联标签的组件总数")
     parser.add_argument("--require-tags", action="store_true", help="完全丢失标签也视为错误")
     parser.add_argument("--json", action="store_true", help="打印 JSON，包括各层的 LG 标签")
     args = parser.parse_args(argv)
     try:
         report = audit(args.pptx, expect=args.expect, expect_animated=args.expect_animated,
-                       require_tags=args.require_tags)
+                       require_tags=args.require_tags, expect_pairs=args.expect_pairs,
+                       expect_linked=args.expect_linked)
     except (OSError, BadZipFile, ValueError, KeyError, ET.ParseError, RuntimeError) as exc:
         message = f"无法读取文稿，{exc}"
         if args.json:
@@ -272,6 +321,13 @@ def main(argv=None):
         print(f"{report['slides']} 页，玻璃组 {report['count']} 个，带原生动画 {report['animated']} 个")
         for item in report["groups"]:
             print(f"第 {item['slide']} 页，组 {item['id']}，标签 {item['metadata']}，材质 {item['media'] or '缺失'}")
+        print(f"已关联 {report['linked']} 个，双卡组合 {report['pair_count']} 个")
+        for pair in report["pairs"]:
+            print(f"第 {pair['slide']} 页，双卡组 {pair['id']}，材质 {pair['media'] or '缺失'}")
+        for fx in report["effects"]:
+            print(f"第 {fx['slide']} 页，目标 {','.join(fx['targets'])}，"
+                  f"{fx['name'] or fx['preset_id']}，{fx['trigger']}，"
+                  f"节点延迟 {fx['delay_ms']} ms，最长轨道 {fx['longest_track_ms']} ms")
         for warning in report["warnings"]:
             print("提示", warning)
         for error in report["errors"]:

@@ -309,9 +309,247 @@ async function automatic(){
     }finally{if(!m.alerts.some(x=>x.includes("关闭")))await LGAutoRefresh()}
     clean(m);
 }
+async function nativePresets(){
+    const m=mock(),{s,sh,effects,alerts,faults}=m;
+    const g=await apply("crystal",false),mat=checkGroup(g,sh);
+    const existing={Shape:g,EffectType:22,Timing:{TriggerType:4,TriggerShape:m.bg}};
+    effects.push(existing);
+    mat.Select();
+    for(const [button,kind] of [[LGFade,10],[LGZoom,48],[LGAscend,39],[LGWipe,22],[LGExpand,50],[LGShimmer,59]]){
+        await button();
+        const fx=effects.at(-1);
+        assert.equal(fx.EffectType,kind);assert.equal(fx.Shape,g);
+        assert.equal(fx.Timing.Duration,.65);assert.equal(fx.Timing.TriggerDelayTime,0);
+        assert.equal(fx.Timing.TriggerType,1);
+        if(kind===22)assert.equal(fx.EffectParameters.Direction,2);
+        if(kind===59){
+            assert.equal(fx.Timing.AutoReverse,-1);
+            assert.deepEqual(fx.Behaviors.Item(1).ScaleEffect,{FromX:100,FromY:100,ToX:104,ToY:104});
+        }
+    }
+    assert.deepEqual(alerts,[]);assert.equal(effects.length,7);
+    assert.equal(effects[0],existing);assert.equal(existing.Timing.TriggerShape,m.bg);
+    await LGRefresh();assert.equal(s.Shapes.Item(2),g);assert.equal(checkGroup(g,sh),mat);
+    const saved=effects.slice();
+    const ignore=(object,key,value)=>Object.defineProperty(object,key,{get:()=>value,set(){}});
+    for(const [button,simulate] of [
+        [LGShimmer,e=>{e.Behaviors={Count:0}}],
+        [LGShimmer,e=>ignore(e.Behaviors.Item(1).ScaleEffect,"ToY",150)],
+        [LGShimmer,e=>ignore(e.Timing,"AutoReverse",0)],
+        [LGWipe,e=>ignore(e.EffectParameters,"Direction",1)],
+        [LGExpand,e=>{e.EffectType=10}],
+        [LGZoom,e=>{e.Shape=mat}],
+        [LGAscend,e=>{e.Timing.TriggerType=2}],
+        [LGAscend,e=>ignore(e.Timing,"Duration",2)],
+        [LGAscend,()=>{throw Error("host threw after append")}]
+    ]){
+        faults.animation=e=>{simulate(e);return e};
+        const n=alerts.length;await button();
+        assert.equal(alerts.length,n+1);assert.match(alerts.at(-1),/淡入/);
+        assert.deepEqual(effects,saved);
+    }
+    faults.animation=()=>existing;await LGWipe();
+    assert.deepEqual(effects,saved);assert.equal(existing.EffectParameters,undefined);
+    assert.equal(existing.Timing.TriggerType,4);assert.equal(existing.Timing.TriggerShape,m.bg);
+    clean(m);
+}
+async function outOfOrderHost(){
+    // Simulate an old host that reports no Index on a preexisting effect
+    // and inserts a new effect at the head despite an explicit append request.
+    const m=mock(),{effects,alerts,faults}=m;
+    const g=await apply("crystal",false);
+    const old={Shape:g,EffectType:10,Timing:{TriggerType:1,Duration:1.2},
+        Delete(){effects.splice(effects.indexOf(this),1)}};
+    effects.push(old);
+    faults.animation=(fx,all)=>{all.unshift(all.pop());return fx};
+    await LGWipe();
+    assert.match(alerts.at(-1),/撤销/);
+    assert.equal(effects.at(-1),old);
+    assert.equal(old.Timing.Duration,1.2);
+    assert.equal(old.EffectParameters,undefined);
+    clean(m);
+}
+async function cascade(){
+    const m=mock(),{s,sh,effects,alerts,faults}=m;
+    sh.Width=60;sh.Height=40;
+    const first=await apply("crystal",false);
+    await LGCascade();assert.match(alerts.at(-1),/至少两个/);assert.equal(effects.length,0);
+    const cards=[first];
+    for(const [x,y] of [[100,50],[100,50],[30,50],[240,95],[680,100],[310,80],
+                         [540,80],[840,40],[225,80],[720,60],[610,80]]){
+        const box=s.add(17,x,y,60,40);box.Select();
+        if(x===840){await LGFusion();cards.push(s.Shapes.Item(s.Shapes.Count))}
+        else cards.push(await apply("jade",false));
+    }
+    const existing={Shape:first,EffectType:10,Timing:{TriggerType:4,TriggerShape:m.bg}};
+    effects.push(existing);
+    const input=cards.slice().reverse();input[0].Select();
+    for(const g of input.slice(1))g.Select(0);
+    sh.Select(0); // Duplicate member of the first selected group.
+    faults.animation=(fx,all)=>{
+        if(all.length===5)Object.defineProperty(fx.Timing,"TriggerDelayTime",{get:()=>0,set(){}});
+        return fx;
+    };
+    await LGCascade();assert.match(alerts.at(-1),/触发/);assert.deepEqual(effects,[existing]);
+    delete faults.animation;
+    await LGCascade();assert.equal(alerts.length,2);
+    const indices=[3,1,2,0,9,4,6,7,11,5,10,8];
+    assert.equal(effects.length,cards.length+1);
+    for(let i=0;i<indices.length;i++){
+        const fx=effects[i+1];
+        assert.equal(fx.Shape,cards[indices[i]]);assert.equal(fx.EffectType,39);
+        assert.equal(fx.Timing.TriggerType,i?2:1);
+        assert.equal(fx.Timing.TriggerDelayTime,Math.min(.12*i,1.2));
+        assert.equal(fx.Timing.Duration,.65);
+    }
+    assert.equal(effects[0],existing);assert.equal(existing.Timing.TriggerShape,m.bg);
+    clean(m);
+}
+async function rotation(){
+    const m=mock(),{sh,calls,faults}=m;
+    sh.Type=5;sh.Rotation=25;
+    await assert.rejects(()=>apply("crystal",false),/旋转/);
+    sh.Rotation=0;
+    const g=await apply("crystal",false), mat=checkGroup(g,sh);
+    g.Rotation=30;
+    await LGRefresh();
+    assert.equal(calls.at(-1).rotation,30);assert.deepEqual(calls.at(-1).rect,calls[0].rect);
+    assert.equal(calls.at(-1).mask,btoa("\x89test MASK"));
+    assert.equal(g.Rotation,30);assert.equal(checkGroup(g,sh),mat);
+    assert.equal(mat.file,"asset 2");assert.deepEqual(m.alerts,[]);
+    await LGAutoRefresh();
+    try{
+        g.Rotation=-40;await autoTick();await autoTick();
+        assert.equal(calls.at(-1).rotation,320);assert.equal(mat.file,"asset 3");
+    }finally{await LGAutoRefresh()}
+    g.Top=1;
+    await assert.rejects(()=>apply("rose",false),/超出/);g.Top=100;
+    sh.Rotation=10;await assert.rejects(()=>apply("jade",false),/旋转/);sh.Rotation=0;
+    g.HorizontalFlip=-1;await assert.rejects(()=>apply("jade",false),/翻转/);g.HorizontalFlip=0;
+    await LGFusion();assert.match(m.alerts.at(-1),/旋转/);
+    assert.equal(calls.length,3);
+    faults.fetch=()=>ok({asset:btoa("obsolete"),suffix:".png"});
+    await assert.rejects(()=>apply("rose",false),/服务/);
+    assert.equal(mat.file,"asset 3");
+    delete faults.fetch;
+    sh.Type=17;
+    await apply("blue",false);assert.equal(calls.at(-1).rotation,320);
+    assert.equal(checkGroup(g,sh),mat);
+    await assert.rejects(()=>apply("blue",true),/旋转/);
+    clean(m);
+}
+async function linked(){
+    const m=mock(),{s,sh,win,alerts,calls}=m;
+    const g=await apply("jade",false,{readable:2});
+    const other=s.add(17,400,100,300,150);other.Select();
+    const h=await apply("rose",false,{readable:1});
+    g.Select();h.Select(0);await LGLinkStyle();
+    const link=value(sh,"STYLE_ID");
+    assert.match(link,/^[A-F0-9]{32}$/);
+    assert.equal(value(other,"STYLE_ID"),link);assert.equal(value(other,"PRESET"),"rose");
+    assert.equal(value(g,"STYLE_ID"),"");assert.equal(calls.length,2);
+    g.Select();await LGCopyStyle();
+    const otherSlide=m.addSlide(), remote=otherSlide.add(17,70,100,180,90);
+    win.View.GotoSlide(2);remote.Select();await LGPasteStyle();
+    assert.equal(value(remote,"STYLE_ID"),link);assert.equal(value(remote,"PRESET"),"jade");
+    await LGQuickRose();assert.equal(opts(remote).readable,undefined);
+    const far=otherSlide.Shapes.Item(1);far.Rotation=15;
+    win.View.GotoSlide(1);g.Select();await apply("amber",false,{ior:1.7,readable:2});
+    await LGSyncStyle();
+    assert.match(alerts.at(-1),/已同步 3/);
+    assert.equal(win.View.Slide,s);assert.equal(m.selected[0],g);
+    for(const src of [sh,other,remote]){
+        assert.equal(value(src,"PRESET"),"amber");assert.equal(opts(src).ior,1.7);
+    }
+    assert.deepEqual([sh,other,remote].map(src=>opts(src).readable),[2,1,undefined]);
+    assert.equal(calls.at(-1).rotation,15);assert.equal(far.Rotation,15);
+    await LGClear();const n=calls.length;
+    await LGSyncStyle();assert.match(alerts.at(-1),/衬底/);
+    assert.equal(calls.length,n);
+    await LGQuickThin();h.Select();await LGUnlinkStyle();assert.equal(value(other,"STYLE_ID"),"");
+    await LGLinkStyle();const separate=value(other,"STYLE_ID");
+    g.Select(0);await LGLinkStyle();assert.match(alerts.at(-1),/多个/);
+    assert.notEqual(separate,link);assert.equal(value(other,"STYLE_ID"),separate);
+    g.Select();await LGSyncStyle();
+    assert.match(alerts.at(-1),/已同步 2/);assert.equal(value(remote,"PRESET"),"thin");
+    assert.equal(value(other,"PRESET"),"amber");
+    const previous=groupMembers(g).mat.file;
+    m.faults.fetch=()=>{win.View.GotoSlide(2);return ok({asset:btoa("wrong"),suffix:".png"})};
+    await LGSyncStyle();
+    assert.match(alerts.at(-1),/0\/2/);assert.equal(groupMembers(g).mat.file,previous);
+    assert.equal(win.View.Slide,otherSlide);clean(m);
+}
+async function pair(){
+    const m=mock({returnsSlideRange:false}),{s,sh,alerts,win,faults,calls}=m;
+    const a=await apply("jade",false,{ior:1.7,period:1.5});
+    const upper=s.add(17,436,100,300,150);
+    upper.TextFrame.TextRange.Text="second";upper.Select();
+    const b=await apply("amber",false);
+    const front=s.add(17,200,100,10,20);front.Name="front";
+    b.Select();a.Select(0);await LGLinkStyle();
+    const link=value(sh,"STYLE_ID");
+    upper.Visible=0;await LGPair();assert.match(alerts.at(-1),/可见/);upper.Visible=-1;
+    upper.Fill.Visible=-1;await LGPair();assert.match(alerts.at(-1),/底色/);upper.Fill.Visible=0;
+    b.Rotation=10;await LGPair();assert.match(alerts.at(-1),/未旋转/);b.Rotation=0;
+    b.Left=390;await LGPair();assert.match(alerts.at(-1),/间隙/);b.Left=436;
+    m.effects.push({Shape:b});await LGPair();assert.match(alerts.at(-1),/动画/);m.effects.pop();
+    assert.equal(calls.length,2);
+    faults.group=1;await LGPair();assert.match(alerts.at(-1),/group failed/);
+    clean(m);assert.equal(m.pages.length,1);assert.equal(win.View.Slide,s);
+    faults.fetch=()=>{faults.background="changed";return ok({asset:btoa("GIF89a"),suffix:".gif"})};
+    await LGPair();assert.match(alerts.at(-1),/改变/);clean(m);
+    delete faults.background;delete faults.fetch;
+    faults.missingResult=true;
+    await LGPair();
+    assert.equal(m.clones,1,alerts.at(-1));assert.equal(m.files.size,0);
+    const req=calls.at(-1);
+    assert.equal(req.mode,"pair");assert.equal(req.preset,"jade");
+    assert.deepEqual(req.options,{ior:1.7,period:1.5});
+    assert.ok(req.second[0]>req.rect[0]+req.rect[2]);assert.deepEqual(m.snapshots.at(-1),[13]);
+    assert.equal(m.pages.length,2);assert.equal(win.View.Slide,m.pages[1]);
+    const shapes=m.pages[1].Shapes, joined=shapes.Item(2);
+    assert.equal(shapes.Count,3);assert.equal(shapes.Item(3).Name,"front");
+    assert.equal(m.selected[0],joined);assert.match(joined.Name,/^LIULI Pair/);
+    assert.deepEqual(joined.members.map(x=>x.Type),[13,17,17]);
+    const [pic,lo,hi]=joined.members;
+    assert.equal(pic.file.slice(0,6),"GIF89a");
+    assert.deepEqual([pic.Left,pic.Top,pic.Width,pic.Height],[100,100,636,150]);
+    assert.equal(hi.TextFrame.TextRange.Text,"second");assert.equal(hi.Left,436);
+    assert.equal(lo.Tags.map.size+hi.Tags.map.size,0);
+    assert.equal(s.Shapes.Count,4);assert.equal(s.Shapes.Item(2),a);assert.equal(s.Shapes.Item(3),b);
+    assert.equal(value(sh,"STYLE_ID"),link);checkGroup(a,sh);checkGroup(b,upper);
+    const derived=m.pages[1], seq=derived.TimeLine.MainSequence;
+    await LGAscend();
+    assert.equal(seq.Count,1);assert.equal(seq.Item(1).Shape,joined);assert.equal(seq.Item(1).EffectType,39);
+    const count=calls.length;
+    await LGRefresh();assert.match(alerts.at(-1),/拆散/);
+    await LGLinkStyle();assert.match(alerts.at(-1),/拆散/);
+    assert.equal(calls.length,count);assert.equal(lo.Tags.map.size+hi.Tags.map.size,0);
+    hi.Select();await LGFade();assert.equal(seq.Count,1);
+    joined.Select();joined.Name="LIULI Pair draft";await LGFade();assert.equal(seq.Count,1);
+    joined.Name="LIULI Pair";
+    for(const item of [joined,pic,lo,hi]){
+        item.Tags.Add("LG_INSTANCE",link);await LGFade();
+        assert.equal(seq.Count,1);assert.match(alerts.at(-1),/标记/);
+        item.Tags.Delete("LG_INSTANCE");
+    }
+    joined.members.reverse();await LGFade();assert.equal(seq.Count,1);joined.members.reverse();
+    const newCard=derived.add(17,15,50,56,100);newCard.Select();
+    const other=await apply("thin",false);joined.Select(0);
+    await LGCascade();
+    assert.equal(seq.Count,3);assert.equal(seq.Item(2).Shape,other);assert.equal(seq.Item(3).Shape,joined);
+    assert.equal(seq.Item(3).Timing.TriggerDelayTime,.12);
+    assert.equal(m.clones,1);assert.equal(m.files.size,0);
+}
 (async()=>{
     const xml=fs.readFileSync(require.resolve("../wps/ribbon.xml"),"utf8");
-    for(const [,name] of xml.matchAll(/onAction="(\w+)"/g))assert.equal(typeof global[name],"function",name);
+    const callbacks=[...xml.matchAll(/onAction="(\w+)"/g)].map(m=>m[1]);
+    for(const name of callbacks)assert.equal(typeof global[name],"function",name);
+    for(const name of ["LGPair","LGLinkStyle","LGSyncStyle","LGUnlinkStyle","LGAscend","LGCascade",
+                       "LGFade","LGZoom","LGWipe","LGExpand","LGShimmer"])
+        assert.ok(callbacks.includes(name),name);
+    const ids=[...xml.matchAll(/ id="(\w+)"/g)].map(m=>m[1]);
+    assert.equal(new Set(ids).size,ids.length);
     const extended={...props,localbevel:.6,smooth:.4,profile:.6,light:360,rimpx:512,readable:1};
     assert.deepEqual(readMaterial(serializeMaterial(extended).toUpperCase()),{...extended,color:"#54bb9a"});
     for(const invalid of [{ior:100},{light:-1},{readable:.5},{smooth:1.5},{rimpx:513},
@@ -319,7 +557,7 @@ async function automatic(){
         assert.throws(()=>serializeMaterial(invalid));
     }
     assert.throws(()=>readMaterial("__proto__=1"));
-    for(const test of [staticLifecycle,animation,legacy,damage,failures,multiPreset,styles,studio,studioFusion,automatic]){
+    for(const test of [staticLifecycle,animation,legacy,damage,failures,multiPreset,styles,studio,studioFusion,automatic,rotation,linked,pair,nativePresets,cascade,outOfOrderHost]){
         await test();console.log("WPS mock passed - "+test.name);
     }
 })().catch(e=>{console.error(e);process.exitCode=1});

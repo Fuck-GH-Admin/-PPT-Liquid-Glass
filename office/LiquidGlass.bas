@@ -15,7 +15,9 @@ Private Const INSTANCEKEY As String = "LG_INSTANCE"
 Private Const VERSIONKEY As String = "LG_VERSION"
 Private Const HOMEKEY As String = "LG_HOME"
 Private Const SCHEMA As String = "1"
-Private copiedPreset As String, copiedMode As String, copiedOptions As String
+Private Const STYLEKEY As String = "LG_STYLE_ID"
+Private copiedPreset As String, copiedMode As String, copiedOptions As String, copiedStyleID As String
+Private copiedDoc As Presentation
 
 Private Type LGGuid
     octets(0 To 15) As Byte
@@ -198,7 +200,7 @@ End Function
 ' Capture only keys we own. Never discard other add-ins' tags.
 Private Function Metadata(ByVal sh As Shape) As Variant
     Dim data As Variant, i As Long
-    data = Array(MODE, PRESETKEY, FILLKEY, LINEKEY, MATOPT, ROLEKEY, INSTANCEKEY, VERSIONKEY, HOMEKEY)
+    data = Array(OWNER, MODE, PRESETKEY, FILLKEY, LINEKEY, MATOPT, ROLEKEY, INSTANCEKEY, VERSIONKEY, HOMEKEY, STYLEKEY)
     For i = 0 To UBound(data)
         data(i) = Array(data(i), sh.Tags.Item(CStr(data(i))))
     Next i
@@ -380,13 +382,14 @@ Private Sub StampGroup(ByVal s As Slide, ByVal frame As Shape, ByVal uid As Stri
     WriteTag frame, HOMEKEY, GroupHome(s, frame)
 End Sub
 
-Private Sub MarkSource(ByVal source As Shape, ByVal uid As String, ByVal material As String, ByVal kind As String, ByVal custom As String)
+Private Sub MarkSource(ByVal source As Shape, ByVal uid As String, ByVal material As String, ByVal kind As String, ByVal custom As String, ByVal linkedID As String)
     If source.Tags.Item(MODE) = "" Then
         WriteTag source, FILLKEY, CStr(source.Fill.Visible)
         WriteTag source, LINEKEY, CStr(source.Line.Visible)
         source.Fill.Visible = msoFalse
         source.Line.Visible = msoFalse
     End If
+    If linkedID <> "" And kind = "static" Then WriteTag source, STYLEKEY, linkedID
     Stamp source, "SOURCE", uid
     WriteTag source, PRESETKEY, material
     WriteTag source, MATOPT, custom
@@ -421,14 +424,14 @@ Private Sub RestorePair(ByVal s As Slide, ByVal source As Shape, ByVal plate As 
 End Sub
 
 Private Sub ReplaceStill(ByVal s As Slide, ByVal frame As Shape, ByVal source As Shape, ByVal plate As Shape, _
-                         ByVal path As String, ByVal uid As String, ByVal material As String, ByVal kind As String, ByVal custom As String)
+                         ByVal path As String, ByVal uid As String, ByVal material As String, ByVal kind As String, ByVal custom As String, ByVal linkedID As String)
     Dim oldSource As Variant, oldPlate As Variant, oldFrame As Variant, reason As String
     oldSource = Metadata(source)
     oldPlate = Metadata(plate)
     oldFrame = Metadata(frame)
     ' The picture fill is the final write. Never ungroup to refresh a still.
     On Error GoTo Failed
-    MarkSource source, uid, material, kind, custom
+    MarkSource source, uid, material, kind, custom, linkedID
     Stamp plate, "MATERIAL", uid
     StampGroup s, frame, uid
     plate.Fill.UserPicture path
@@ -444,17 +447,18 @@ Failed:
 End Sub
 
 Private Function CommitGlass(ByVal s As Slide, ByVal frame As Shape, ByVal source As Shape, ByVal oldPlate As Shape, _
-                             ByVal path As String, ByVal material As String, ByVal kind As String, ByVal custom As String) As Shape
+                             ByVal path As String, ByVal material As String, ByVal kind As String, ByVal custom As String, ByVal linkedID As String) As Shape
     Dim uid As String, fresh As Shape, component As Shape, wasSplit As Boolean, oldName As String
     Dim oldSource As Variant, oldFill As Long, oldLine As Long, reason As String, checkSource As Shape, checkPlate As Shape
     uid = ComponentId(s, frame)
     If frame.Type = msoGroup And kind = "static" Then
         If oldPlate.Type = msoAutoShape Then
-            ReplaceStill s, frame, source, oldPlate, path, uid, material, kind, custom
+            ReplaceStill s, frame, source, oldPlate, path, uid, material, kind, custom, linkedID
             Set CommitGlass = frame
             Exit Function
         End If
     End If
+    EnsureFlat frame
     CheckRegroup s, frame, source, oldPlate
     oldFill = source.Fill.Visible
     oldLine = source.Line.Visible
@@ -477,7 +481,7 @@ Private Function CommitGlass(ByVal s As Slide, ByVal frame As Shape, ByVal sourc
         SplitPair frame, source, oldPlate
         wasSplit = True
     End If
-    MarkSource source, uid, material, kind, custom
+    MarkSource source, uid, material, kind, custom, linkedID
     Set component = JoinPair(s, source, fresh)
     StampGroup s, component, uid
     If oldName = "" Then oldName = "Liquid Glass " & CStr(component.Id)
@@ -504,6 +508,7 @@ Private Function RemoveComponent(ByVal s As Slide, ByVal frame As Shape) As Shap
     Dim source As Shape, plate As Shape, oldSource As Variant, oldName As String, wasSplit As Boolean, reason As String
     Resolve s, frame, source, plate
     If plate Is Nothing Then Reject "Apply a glass material first."
+    EnsureFlat frame
     CheckRegroup s, frame, source, plate
     oldSource = Metadata(source)
     On Error GoTo Failed
@@ -545,19 +550,47 @@ Private Sub EnsureFlat(ByVal sh As Shape)
     If Abs(sh.Rotation) > 0.01 And Abs(sh.Rotation - 360) > 0.01 Then Reject "Reset rotation before refreshing glass."
 End Sub
 
+Private Function Clockwise(ByVal frame As Shape) As Double
+    Dim deg As Double
+    deg = frame.Rotation
+    deg = deg - 360# * Int(deg / 360#)
+    If deg > 0.01 And deg < 359.99 Then Clockwise = deg
+End Function
+
+Private Sub CheckPageBounds(ByVal frame As Shape, ByVal sw As Double, ByVal shgt As Double)
+    Dim angle As Double, dx As Double, dy As Double, cx As Double, cy As Double
+    ' Check the unrotated local mask export and the axis-aligned extent of all four corners.
+    If frame.Width <= 0 Or frame.Height <= 0 Then Reject "The component is empty."
+    If frame.Left < 0 Or frame.Top < 0 Or frame.Left + frame.Width > sw + 0.01 Or frame.Top + frame.Height > shgt + 0.01 Then Reject "Keep the local rectangle inside the slide."
+    angle = Clockwise(frame) * (4# * Atn(1#) / 180#)
+    If angle = 0 Then Exit Sub
+    dx = (Abs(Cos(angle)) * frame.Width + Abs(Sin(angle)) * frame.Height) / 2#
+    dy = (Abs(Sin(angle)) * frame.Width + Abs(Cos(angle)) * frame.Height) / 2#
+    cx = frame.Left + frame.Width / 2#
+    cy = frame.Top + frame.Height / 2#
+    If cx - dx < -0.01 Or cy - dy < -0.01 Or cx + dx > sw + 0.01 Or cy + dy > shgt + 0.01 Then Reject "Keep all four rotated corners inside the slide."
+End Sub
+
 Private Sub CheckGeometry(ByVal frame As Shape, ByVal source As Shape, ByVal plate As Shape)
-    EnsureFlat frame
-    If frame.Type <> msoGroup Then Exit Sub
+    If frame.HorizontalFlip = msoTrue Or frame.VerticalFlip = msoTrue Then Reject "Reset flips before refreshing."
+    If frame.Type <> msoGroup Then
+        EnsureFlat frame
+        Exit Sub
+    End If
+    If Clockwise(frame) <> 0 Then
+        If LCase$(source.Tags.Item(MODE)) <> "static" Or plate.Type <> msoAutoShape Then Reject "Reset rotation before editing an animated component."
+    End If
     EnsureFlat source
     EnsureFlat plate
-    If frame.HorizontalFlip = msoTrue Or frame.VerticalFlip = msoTrue Then Reject "Reset group flips before refreshing."
+    If source.HorizontalFlip = msoTrue Or source.VerticalFlip = msoTrue Then Reject "Reset source flips before refreshing."
+    If plate.HorizontalFlip = msoTrue Or plate.VerticalFlip = msoTrue Then Reject "Reset material flips before refreshing."
     If Abs(source.Left - plate.Left) > 0.1 Or Abs(source.Top - plate.Top) > 0.1 Or Abs(source.Width - plate.Width) > 0.1 Or Abs(source.Height - plate.Height) > 0.1 Then
         Reject "The source and material no longer align. Restore both layers to the same bounds."
     End If
 End Sub
 
 Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal material As String, ByVal kind As String, _
-                           Optional ByVal custom As String = "", Optional ByVal studio As Boolean = False) As Shape
+                           Optional ByVal custom As String = "", Optional ByVal studio As Boolean = False, Optional ByVal linkedID As String = "") As Shape
     Dim sh As Shape, clone As Slide, dr As SlideRange, plate As Shape, maskPlate As Shape
     Dim flow As Boolean, cleanupError As String, madeTemp As Boolean
     Dim fs As Object, shell As Object, root As String, temp As String, bg As String, output As String, cmd As String
@@ -583,6 +616,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     End If
     If kind <> "static" And kind <> "fusion" And kind <> "flow" Then Reject "Unknown glass mode."
     flow = kind <> "static"
+    If flow Then EnsureFlat frame
     optical = IsMaterial(material)
     If kind = "fusion" And Not optical Then Reject "Fusion requires an optical preset."
     If kind = "flow" And optical Then Reject "Flow requires a classic preset."
@@ -603,7 +637,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     If Not fs.FileExists(root & "\.venv\Scripts\python.exe") Or Not fs.FileExists(root & "\src\glass.py") Then Err.Raise vbObjectError + 21, , "Renderer not installed."
     sw = ActivePresentation.PageSetup.SlideWidth
     shgt = ActivePresentation.PageSetup.SlideHeight
-    If frame.Left < 0 Or frame.Top < 0 Or frame.Left + frame.Width > sw + 0.01 Or frame.Top + frame.Height > shgt + 0.01 Then Err.Raise vbObjectError + 22, , "The selected text box must be inside the slide."
+    CheckPageBounds frame, sw, shgt
     If flow Or studio Then
         seconds = Val(GetSetting(APPNAME, SECTION, "LoopSeconds", "2"))
         If seconds < 1 Or seconds > 4 Then seconds = 2
@@ -655,6 +689,8 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
             If i <> z Then clone.Shapes(i).Delete
         Next i
         If frame.Type = msoGroup Then
+            ' Only the disposable copy is unrotated, never the live group.
+            If Clockwise(frame) <> 0 Then clone.Shapes(1).Rotation = 0
             InspectPair clone.Shapes(1), maskShape, maskPlate
             maskPlate.Visible = msoFalse
         Else
@@ -688,6 +724,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     If studio Then renderer = "\src\studio.py"
     cmd = Q(root & "\.venv\Scripts\python.exe") & " " & Q(root & renderer) & " " & Q(bg) & " " & Q(output)
     cmd = cmd & " " & CStr(x) & " " & CStr(y) & " " & CStr(w) & " " & CStr(h) & " --preset " & material
+    If Clockwise(frame) <> 0 Then cmd = cmd & " --rotation " & Trim$(Str$(Clockwise(frame)))
     If optical Then
         cmd = cmd & matArgs
         If maskPath <> "" Then cmd = cmd & " --mask " & Q(maskPath)
@@ -719,7 +756,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     End If
     If status <> 0 Or Not fs.FileExists(output) Then Reject "Renderer failed (code " & CStr(status) & ")."
     If fs.GetFile(output).Size = 0 Then Reject "Renderer returned an empty image."
-    Set RenderOne = CommitGlass(s, frame, sh, plate, output, material, kind, custom)
+    Set RenderOne = CommitGlass(s, frame, sh, plate, output, material, kind, custom, linkedID)
 CleanUp:
     On Error Resume Next
     If Not clone Is Nothing Then
@@ -749,7 +786,7 @@ Private Sub RestoreView(ByVal s As Slide, ByVal result As Collection)
     Next sh
 End Sub
 
-Private Sub ApplyGlass(ByVal material As String, ByVal kind As String, Optional ByVal custom As String = "", Optional ByVal studio As Boolean = False)
+Private Sub ApplyGlass(ByVal material As String, ByVal kind As String, Optional ByVal custom As String = "", Optional ByVal studio As Boolean = False, Optional ByVal linkedID As String = "")
     Dim s As Slide, targets As Collection, frame As Shape, updated As Shape, result As New Collection, reason As String
     On Error GoTo Failed
     Set s = CurrentSlide()
@@ -760,7 +797,7 @@ Private Sub ApplyGlass(ByVal material As String, ByVal kind As String, Optional 
         If kind = "remove" Then
             Set updated = RemoveComponent(s, frame)
         Else
-            Set updated = RenderOne(s, frame, material, kind, custom, studio)
+            Set updated = RenderOne(s, frame, material, kind, custom, studio, linkedID)
         End If
         If updated Is Nothing Then
             result.Add frame
@@ -833,6 +870,169 @@ End Sub
 Public Sub LGFusion(control As IRibbonControl)
     ApplyGlass "", "fusion"
 End Sub
+Private Function MinOf(ByVal a As Double, ByVal b As Double) As Double
+    If a < b Then MinOf = a Else MinOf = b
+End Function
+Private Function MaxOf(ByVal a As Double, ByVal b As Double) As Double
+    If a > b Then MaxOf = a Else MaxOf = b
+End Function
+
+Private Function PairSource(ByVal s As Slide, ByVal frame As Shape) As Shape
+    Dim source As Shape, plate As Shape
+    If frame.Type <> msoGroup Then Reject "Choose two existing glass groups."
+    Resolve s, frame, source, plate
+    EnsureFlat frame
+    CheckGeometry frame, source, plate
+    CheckPageBounds frame, ActivePresentation.PageSetup.SlideWidth, ActivePresentation.PageSetup.SlideHeight
+    CheckRegroup s, frame, source, plate
+    If LCase$(source.Tags.Item(MODE)) <> "static" Or plate.Type <> msoAutoShape Then Reject "Both components must be stills."
+    If frame.Visible <> msoTrue Or source.Visible <> msoTrue Or plate.Visible <> msoTrue Then Reject "Show both cards and their members first."
+    If source.Fill.Visible <> msoFalse Then Reject "Hide the source text fill so the pair is visible."
+    If source.Type <> msoTextBox Or Not IsMaterial(LCase$(source.Tags.Item(PRESETKEY))) Then Reject "Use two text boxes with optical presets."
+    Set PairSource = source
+End Function
+
+Private Function PairPixels(ByVal frame As Shape, ByVal sx As Double, ByVal sy As Double) As Variant
+    Dim x As Long, y As Long, w As Long, h As Long
+    x = CLng(frame.Left * sx)
+    y = CLng(frame.Top * sy)
+    w = CLng((frame.Left + frame.Width) * sx) - x
+    h = CLng((frame.Top + frame.Height) * sy) - y
+    If w < 8 Or h < 8 Then Reject "Make both cards larger."
+    PairPixels = Array(x, y, w, h)
+End Function
+
+Private Function PairArguments(ByVal box As Variant) As String
+    PairArguments = CStr(box(0)) & " " & CStr(box(1)) & " " & CStr(box(2)) & " " & CStr(box(3))
+End Function
+
+Private Sub CheckSpacing(ByVal a As Variant, ByVal b As Variant)
+    Dim dx As Long, dy As Long, shortW As Long, shortH As Long, maxGap As Double
+    dx = MinOf(a(0) + a(2), b(0) + b(2)) - MaxOf(a(0), b(0))
+    dy = MinOf(a(1) + a(3), b(1) + b(3)) - MaxOf(a(1), b(1))
+    shortW = MinOf(a(2), b(2))
+    shortH = MinOf(a(3), b(3))
+    maxGap = 1.5 * MinOf(shortW, shortH)
+    If dx < 0 And -dx <= maxGap And dy * 2 >= shortH Then Exit Sub
+    If dy < 0 And -dy <= maxGap And dx * 2 >= shortW Then Exit Sub
+    Reject "Align the cards horizontally or vertically. Leave a small gap without overlapping."
+End Sub
+
+Private Function ExtractText(ByVal copyGroup As Shape) As Shape
+    Dim source As Shape, plate As Shape, oldTags As Variant
+    InspectPair copyGroup, source, plate
+    SplitPair copyGroup, source, plate
+    oldTags = Metadata(source)
+    RestoreTags source, oldTags, True
+    plate.Delete
+    Set ExtractText = source
+End Function
+
+Private Function CreatePairPage(ByVal origin As Slide, ByVal lower As Shape, ByVal upper As Shape) As Slide
+    Dim lo As Shape, hi As Shape, result As Shape, image As Shape, tmpSlide As Slide, copyRange As SlideRange
+    Dim firstText As String, lastText As String
+    Dim fs As Object, shell As Object, root As String, temp As String, bg As String, output As String, cmd As String
+    Dim sw As Double, shgt As Double, px As Double, py As Double, pw As Double, ph As Double, factor As Double
+    Dim iw As Long, ih As Long, a As Variant, b As Variant, preset As String, parameters As String
+    Dim z As Long, i As Long, madeTemp As Boolean, problem As String
+    On Error GoTo Failed
+    Set lo = PairSource(origin, lower)
+    Set hi = PairSource(origin, upper)
+    firstText = lo.TextFrame.TextRange.Text
+    lastText = hi.TextFrame.TextRange.Text
+    z = lower.ZOrderPosition
+    If upper.ZOrderPosition <> z + 1 Then Reject "Choose consecutive layers in the Selection Pane."
+    preset = LCase$(lo.Tags.Item(PRESETKEY))
+    parameters = MaterialArgs(LCase$(lo.Tags.Item(MATOPT)))
+    sw = ActivePresentation.PageSetup.SlideWidth
+    shgt = ActivePresentation.PageSetup.SlideHeight
+    px = MinOf(lower.Left, upper.Left)
+    py = MinOf(lower.Top, upper.Top)
+    pw = MaxOf(lower.Left + lower.Width, upper.Left + upper.Width) - px
+    ph = MaxOf(lower.Top + lower.Height, upper.Top + upper.Height) - py
+    factor = MinOf(2.5, MinOf(2400 / sw, 1600 / shgt))
+    factor = MinOf(factor, Sqr(420000# / (pw * ph)))
+    iw = CLng(sw * factor)
+    ih = CLng(shgt * factor)
+    a = PairPixels(lower, iw / sw, ih / shgt)
+    b = PairPixels(upper, iw / sw, ih / shgt)
+    CheckSpacing a, b
+    root = GetSetting(APPNAME, SECTION, "InstallRoot", "")
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    If root = "" Or Not fs.FileExists(root & "\src\pair.py") Then Reject "Install the matching renderer first."
+    temp = fs.BuildPath(fs.GetSpecialFolder(2).Path, fs.GetTempName)
+    fs.CreateFolder temp
+    madeTemp = True
+    bg = fs.BuildPath(temp, "background.png")
+    output = fs.BuildPath(temp, "pair.gif")
+    Application.StartNewUndoEntry
+    ' Use a separate snapshot for the shared optical surface.
+    Set copyRange = origin.Duplicate
+    Set tmpSlide = copyRange(1)
+    For i = tmpSlide.Shapes.Count To z Step -1
+        tmpSlide.Shapes(i).Delete
+    Next i
+    tmpSlide.Export bg, "PNG", iw, ih
+    tmpSlide.Delete
+    Set tmpSlide = Nothing
+    cmd = Q(root & "\.venv\Scripts\python.exe") & " " & Q(root & "\src\pair.py") & " " & Q(bg) & " " & Q(output)
+    cmd = cmd & " " & PairArguments(a) & " --second " & PairArguments(b) & " --preset " & preset & parameters
+    Set shell = CreateObject("WScript.Shell")
+    If shell.Run(cmd, 0, True) <> 0 Then Reject "Pair rendering failed. The original slide is unchanged."
+    If Not fs.FileExists(output) Then Reject "Pair animation missing."
+    If fs.GetFile(output).Size = 0 Then Reject "Empty pair animation."
+    ' Build only on the duplicate. Split the upper group first to preserve z.
+    Set copyRange = origin.Duplicate
+    Set tmpSlide = copyRange(1)
+    If tmpSlide.SlideIndex <> origin.SlideIndex + 1 Then Reject "Cannot place the derived slide."
+    Set hi = ExtractText(tmpSlide.Shapes(z + 1))
+    Set lo = ExtractText(tmpSlide.Shapes(z))
+    If Abs(lo.Left - lower.Left) > 0.1 Or Abs(lo.Top - lower.Top) > 0.1 Or Abs(hi.Left - upper.Left) > 0.1 Or Abs(hi.Top - upper.Top) > 0.1 Then Reject "Pair text moved."
+    If lo.TextFrame.TextRange.Text <> firstText Or hi.TextFrame.TextRange.Text <> lastText Then Reject "Pair text changed."
+    Set image = tmpSlide.Shapes.AddPicture(output, msoFalse, msoTrue, px, py, pw, ph)
+    image.Name = "LIULI Pair Surface " & CStr(image.Id)
+    For i = 1 To tmpSlide.Shapes.Count
+        If image.ZOrderPosition = z Then Exit For
+        image.ZOrder msoSendBackward
+    Next i
+    If image.ZOrderPosition <> z Or lo.ZOrderPosition <> z + 1 Or hi.ZOrderPosition <> z + 2 Then Reject "Unexpected text layer order."
+    Set result = tmpSlide.Shapes.Range(Array(z, z + 1, z + 2)).Group
+    If result.ZOrderPosition <> z Or result.GroupItems.Count <> 3 Or tmpSlide.Shapes.Count <> origin.Shapes.Count - 1 Then Reject "Pair group failed."
+    If result.GroupItems(1).Type <> msoPicture Or result.GroupItems(2).Type <> msoTextBox Or result.GroupItems(3).Type <> msoTextBox Then Reject "The pair must keep two editable text boxes."
+    result.Name = "LIULI Pair " & CStr(result.Id)
+    Set CreatePairPage = tmpSlide
+    Set tmpSlide = Nothing
+CleanUp:
+    On Error Resume Next
+    If Not tmpSlide Is Nothing Then
+        Err.Clear
+        tmpSlide.Delete
+        If Err.Number <> 0 Then problem = problem & " Remove the unfinished copy."
+    End If
+    If madeTemp Then fs.DeleteFolder temp, True
+    On Error GoTo 0
+    If problem <> "" Then Reject problem
+    Exit Function
+Failed:
+    problem = Err.Description
+    Resume CleanUp
+End Function
+
+Public Sub LGPair(control As IRibbonControl)
+    Dim origin As Slide, nextPage As Slide, targets As Collection, z As Long
+    On Error GoTo Failed
+    Set origin = CurrentSlide()
+    Set targets = SelectionTargets()
+    If targets.Count <> 2 Then Reject "Select two neighboring static glass cards."
+    z = targets(1).ZOrderPosition
+    Set nextPage = CreatePairPage(origin, targets(1), targets(2))
+    ActiveWindow.View.GotoSlide nextPage.SlideIndex
+    nextPage.Shapes(z).Select
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation, "Liquid Glass"
+End Sub
+
 Public Sub LGStudio(control As IRibbonControl)
     ApplyGlass "", "static", "", True
 End Sub
@@ -842,8 +1042,13 @@ End Sub
 Public Sub LGCopyStyle(control As IRibbonControl)
     On Error GoTo Failed
     Dim s As Slide, sh As Shape
+    copiedPreset = ""
+    copiedStyleID = ""
+    Set copiedDoc = Nothing
     Set sh = SelectedSource(s)
     If sh.Tags.Item(MODE) = "" Then Reject "Select a glass component first."
+    If LCase$(sh.Tags.Item(MODE)) = "static" Then copiedStyleID = StyleID(sh)
+    Set copiedDoc = ActivePresentation
     copiedPreset = LCase$(sh.Tags.Item(PRESETKEY))
     copiedMode = LCase$(sh.Tags.Item(MODE))
     copiedOptions = LCase$(sh.Tags.Item(MATOPT))
@@ -852,10 +1057,12 @@ Failed:
     MsgBox Err.Description, vbExclamation, "Liquid Glass"
 End Sub
 Public Sub LGPasteStyle(control As IRibbonControl)
+    Dim linkedID As String
     If copiedPreset = "" Then
         MsgBox "Copy a glass style first.", vbInformation, "Liquid Glass"
     Else
-        ApplyGlass copiedPreset, copiedMode, copiedOptions
+        If copiedDoc Is ActivePresentation Then linkedID = copiedStyleID
+        ApplyGlass copiedPreset, copiedMode, copiedOptions, False, linkedID
     End If
 End Sub
 
@@ -865,6 +1072,176 @@ Public Sub LGStylePage(control As IRibbonControl)
     Else
         RefreshSlides False, True
     End If
+End Sub
+
+Private Function StyleID(ByVal source As Shape) As String
+    Dim value As String
+    value = UCase$(source.Tags.Item(STYLEKEY))
+    If value <> "" Then
+        If Len(value) <> 32 Or value Like "*[!0-9A-F]*" Then Reject "Invalid style ID. Unlink this component first."
+    End If
+    StyleID = value
+End Function
+
+Private Sub SetStyleLinks(ByVal s As Slide, ByVal targets As Collection, ByVal attach As Boolean)
+    Dim frame As Shape, source As Shape, plate As Shape, members As New Collection, old As New Collection
+    Dim id As String, chosen As String, i As Long, affected As Long, reason As String
+    ' Validate the complete selection before mutating even one member.
+    For Each frame In targets
+        Resolve s, frame, source, plate
+        If frame.Type <> msoGroup Then Reject "Select existing glass components."
+        If attach Then
+            If LCase$(source.Tags.Item(MODE)) <> "static" Or plate.Type <> msoAutoShape Then Reject "Only static groups can join a style."
+            id = StyleID(source)
+            If id <> "" Then
+                If chosen <> "" And chosen <> id Then Reject "The selection contains different styles. Unlink the groups to be moved first."
+                chosen = id
+            End If
+        End If
+        members.Add source
+        old.Add CStr(source.Tags.Item(STYLEKEY))
+    Next frame
+    If attach And chosen = "" Then chosen = NewInstance()
+    Application.StartNewUndoEntry
+    On Error GoTo Failed
+    For i = 1 To members.Count
+        affected = i
+        WriteTag members(i), STYLEKEY, chosen
+    Next i
+    Exit Sub
+Failed:
+    reason = Err.Description
+    On Error Resume Next
+    For i = affected To 1 Step -1
+        WriteTag members(i), STYLEKEY, CStr(old(i))
+    Next i
+    On Error GoTo 0
+    Reject reason & " Check your selection and use Undo if needed."
+End Sub
+
+Private Sub LinkSelection(ByVal attach As Boolean)
+    Dim s As Slide, targets As Collection
+    On Error GoTo Failed
+    Set s = CurrentSlide()
+    Set targets = SelectionTargets()
+    SetStyleLinks s, targets, attach
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation, "Liquid Glass"
+End Sub
+
+Public Sub LGLinkStyle(control As IRibbonControl)
+    LinkSelection True
+End Sub
+Public Sub LGUnlinkStyle(control As IRibbonControl)
+    LinkSelection False
+End Sub
+
+Private Function WithLocalBacking(ByVal preset As String, ByVal theme As String, ByVal localSettings As String) As String
+    Dim item As Variant, pair As Variant, ink As String, merged As String, checked As String
+    ' Explicit zero and absent values stay local, as do light and dark backings.
+    checked = MaterialArgs(localSettings)
+    If localSettings <> "" And LCase$(localSettings) <> "preset" Then
+        For Each item In Split(LCase$(localSettings), ";")
+            pair = Split(Trim$(item), "=")
+            If Trim$(pair(0)) = "readable" Then ink = Trim$(pair(1))
+        Next item
+    End If
+    If Not IsMaterial(preset) Then
+        If preset <> "clear" And preset <> "frost" And preset <> "blue" Then Reject "Unknown linked material."
+        If ink = "1" Or ink = "2" Then Reject "A linked component needs a reading backing. Choose an optical preset or unlink it."
+        Exit Function
+    End If
+    checked = MaterialArgs(theme)
+    If theme <> "" And LCase$(theme) <> "preset" Then
+        For Each item In Split(LCase$(theme), ";")
+            pair = Split(Trim$(item), "=")
+            If Trim$(pair(0)) <> "readable" Then merged = merged & Trim$(item) & ";"
+        Next item
+    End If
+    If ink <> "" Then merged = merged & "readable=" & ink & ";"
+    If merged = "" Then merged = "preset;"
+    merged = Left$(merged, Len(merged) - 1)
+    checked = MaterialArgs(merged)
+    WithLocalBacking = merged
+End Function
+
+Private Function IsLinkedStill(ByVal frame As Shape, ByVal id As String) As Boolean
+    Dim member As Shape
+    If frame.Type <> msoGroup Then Exit Function
+    If frame.Tags.Item(ROLEKEY) <> "GROUP" Then Exit Function
+    For Each member In frame.GroupItems
+        If UCase$(member.Tags.Item(STYLEKEY)) = id And LCase$(member.Tags.Item(MODE)) = "static" Then
+            IsLinkedStill = True
+            Exit Function
+        End If
+    Next member
+End Function
+
+Private Function SyncLinked(ByVal origin As Slide, ByVal masterFrame As Shape) As Long
+    Dim source As Shape, plate As Shape, frame As Shape, page As Slide, target As Shape, refreshed As Shape
+    Dim pages As New Collection, targets As New Collection, settings As New Collection, tmp As Collection
+    Dim preset As String, parameters As String, id As String, i As Long, reason As String, deck As Presentation
+    Set deck = ActivePresentation
+    Resolve origin, masterFrame, source, plate
+    If masterFrame.Type <> msoGroup Or LCase$(source.Tags.Item(MODE)) <> "static" Then Reject "Select a linked static component."
+    id = StyleID(source)
+    If id = "" Then Reject "Link a style first."
+    preset = LCase$(source.Tags.Item(PRESETKEY))
+    parameters = LCase$(source.Tags.Item(MATOPT))
+    ' The preset is captured once. Resolve each page in z-order, including the
+    ' origin itself if lower members can change the background it refracts.
+    For Each page In deck.Slides
+        Set tmp = PageTargets(page)
+        For Each frame In tmp
+            If IsLinkedStill(frame, id) Then
+                Resolve page, frame, target, plate
+                If StyleID(target) <> id Or plate.Type <> msoAutoShape Then Reject "Damaged linked component."
+                CheckGeometry frame, target, plate
+                CheckPageBounds frame, deck.PageSetup.SlideWidth, deck.PageSetup.SlideHeight
+                If Not IsMaterial(preset) Then
+                    If target.Type = msoFreeform Then Reject "Use an optical preset for custom shapes."
+                    If target.Type = msoAutoShape Then
+                        If target.AutoShapeType <> msoShapeRectangle And target.AutoShapeType <> msoShapeRoundedRectangle Then Reject "Use an optical preset for non-rectangles."
+                    End If
+                End If
+                settings.Add WithLocalBacking(preset, parameters, target.Tags.Item(MATOPT))
+                pages.Add page
+                targets.Add frame
+            End If
+        Next frame
+    Next page
+    If targets.Count < 2 Then Reject "No other linked static component. Copy this group or link another first."
+    Application.StartNewUndoEntry
+    On Error GoTo Failed
+    For i = 1 To targets.Count
+        If Not ActivePresentation Is deck Then Reject "The active presentation changed."
+        Set page = pages(i)
+        Set frame = targets(i)
+        Resolve page, frame, target, plate
+        If StyleID(target) <> id Or LCase$(target.Tags.Item(MODE)) <> "static" Then Reject "A linked component changed."
+        Set refreshed = RenderOne(page, frame, preset, "static", CStr(settings(i)))
+    Next i
+    SyncLinked = targets.Count
+    Exit Function
+Failed:
+    reason = Err.Description
+    On Error GoTo 0
+    Reject "Synchronized " & CStr(i - 1) & " of " & CStr(targets.Count) & ". " & reason
+End Function
+
+Public Sub LGSyncStyle(control As IRibbonControl)
+    Dim origin As Slide, frame As Shape, original As New Collection, done As Long, reason As String
+    On Error GoTo Failed
+    GetSelection origin, frame
+    original.Add frame
+    done = SyncLinked(origin, frame)
+    RestoreView origin, original
+    Exit Sub
+Failed:
+    reason = Err.Description
+    If Not origin Is Nothing Then RestoreView origin, original
+    MsgBox reason, vbExclamation, "Liquid Glass"
 End Sub
 
 Private Function BackingMode(ByVal sh As Shape) As String
@@ -928,44 +1305,347 @@ End Sub
 Public Sub LGShimmer(control As IRibbonControl)
     AddNativeEffect msoAnimEffectGrowShrink
 End Sub
-Private Sub AddNativeEffect(ByVal kind As MsoAnimEffect)
+Public Sub LGAscend(control As IRibbonControl)
+    AddNativeEffect msoAnimEffectAscend
+End Sub
+Public Sub LGWipe(control As IRibbonControl)
+    AddNativeEffect msoAnimEffectWipe
+End Sub
+Public Sub LGExpand(control As IRibbonControl)
+    AddNativeEffect msoAnimEffectExpand
+End Sub
+Public Sub LGCascade(control As IRibbonControl)
+    AddNativeEffect msoAnimEffectAscend, True
+End Sub
+
+Private Sub AddNativeEffect(ByVal kind As MsoAnimEffect, Optional ByVal cascade As Boolean = False)
+    Dim s As Slide, targets As Collection
     On Error GoTo Failed
-    Dim s As Slide, frame As Shape
-    GetSelection s, frame
-    Application.StartNewUndoEntry
-    AnimateGroup s, frame, kind
+    Set s = CurrentSlide()
+    Set targets = SelectionTargets()
+    AnimateGroup s, targets, kind, cascade
     Exit Sub
 Failed:
     MsgBox Err.Description, vbExclamation, "Liquid Glass"
 End Sub
 
-Private Sub AnimateGroup(ByVal s As Slide, ByVal frame As Shape, ByVal kind As MsoAnimEffect)
-    Dim sh As Shape, plate As Shape, a As Effect, dur As Double, message As String
-    On Error GoTo Failed
-    Resolve s, frame, sh, plate
-    If frame.Type <> msoGroup Then Reject "Apply or refresh glass to create a native group first."
+Private Function ComesFirst(ByVal a As Shape, ByVal b As Shape) As Boolean
+    If a.Left <> b.Left Then
+        ComesFirst = a.Left < b.Left
+    ElseIf a.Top <> b.Top Then
+        ComesFirst = a.Top < b.Top
+    Else
+        ComesFirst = a.ZOrderPosition < b.ZOrderPosition
+    End If
+End Function
+
+' A pair is a finished illustration. Recognize it only at the animation entry
+' point, never as a refreshable component or as a source of linked styles.
+Private Function HasGlassData(ByVal sh As Shape) As Boolean
+    Dim pair As Variant, data As Variant
+    If sh.Tags.Item(OWNER) <> "" Then HasGlassData = True: Exit Function
+    data = Metadata(sh)
+    For Each pair In data
+        If CStr(pair(1)) <> "" Then HasGlassData = True: Exit Function
+    Next pair
+End Function
+
+Private Function PairAnimationTarget(ByVal s As Slide, ByVal frame As Shape) As Boolean
+    Const prefix As String = "LIULI Pair"
+    Dim suffix As String, member As Shape
+    If frame.Type <> msoGroup Or frame.Child = msoTrue Then Exit Function
+    If s.Shapes(frame.ZOrderPosition).Id <> frame.Id Then Exit Function
+    If frame.Name <> prefix Then
+        If Left$(frame.Name, Len(prefix) + 1) <> prefix & " " Then Exit Function
+        suffix = Mid$(frame.Name, Len(prefix) + 2)
+        If suffix = "" Or suffix Like "*[!0-9]*" Then Exit Function
+    End If
+    If frame.GroupItems.Count <> 3 Or HasGlassData(frame) Then Exit Function
+    If frame.GroupItems(1).Type <> msoPicture Then Exit Function
+    If frame.GroupItems(2).Type <> msoTextBox Or frame.GroupItems(3).Type <> msoTextBox Then Exit Function
+    For Each member In frame.GroupItems
+        If HasGlassData(member) Then Exit Function
+    Next member
+    PairAnimationTarget = True
+End Function
+
+Private Function OrderedFrames(ByVal s As Slide, ByVal targets As Collection, ByVal cascade As Boolean) As Collection
+    Dim frame As Shape, source As Shape, plate As Shape, ordered As New Collection, i As Long
+    If cascade Then
+        If targets.Count < 2 Then Reject "Select at least two glass groups for staggered entrance."
+    Else
+        If targets.Count <> 1 Then Reject "Select one glass group, or use the staggered entrance for several."
+    End If
+    For Each frame In targets
+        If Not PairAnimationTarget(s, frame) Then
+            Resolve s, frame, source, plate
+            If frame.Type <> msoGroup Then Reject "Apply or refresh glass to create a native group first."
+        End If
+        For i = 1 To ordered.Count
+            If ComesFirst(frame, ordered(i)) Then Exit For
+        Next i
+        If i > ordered.Count Then
+            ordered.Add frame
+        Else
+            ordered.Add frame, Before:=i
+        End If
+    Next frame
+    Set OrderedFrames = ordered
+End Function
+
+' Check readbacks on the actual timeline. A host can return success while
+' substituting an effect or retaining a much larger default scale.
+Private Sub Breathe(ByVal fx As Effect, ByVal configure As Boolean)
+    Dim bh As AnimationBehavior, found As Boolean
+    For Each bh In fx.Behaviors
+        If bh.Type = msoAnimTypeScale Then
+            If found Then Reject "Ambiguous scale behaviors."
+            found = True
+            With bh.ScaleEffect
+                If configure Then
+                    .FromX = 100: .FromY = 100
+                    .ToX = 104: .ToY = 104
+                End If
+                If Abs(.FromX - 100) > 0.01 Or Abs(.FromY - 100) > 0.01 Or Abs(.ToX - 104) > 0.01 Or Abs(.ToY - 104) > 0.01 Then Reject "PowerPoint did not retain 100%-104% scaling."
+            End With
+        End If
+    Next bh
+    If Not found Then Reject "This version cannot set the breathing scale safely."
+End Sub
+
+Private Sub VerifyEffect(ByVal fx As Effect, ByVal frame As Shape, ByVal kind As MsoAnimEffect, ByVal dur As Double, ByVal offset As Long)
+    Dim trigger As MsoAnimTriggerType
+    trigger = msoAnimTriggerOnPageClick
+    If offset > 0 Then trigger = msoAnimTriggerWithPrevious
+    If fx.Shape.Id <> frame.Id Or fx.EffectType <> kind Then Reject "PowerPoint changed the animation or its target."
+    If fx.Timing.TriggerType <> trigger Or Abs(fx.Timing.Duration - dur) > 0.005 Then Reject "PowerPoint changed the animation timing."
+    If Abs(fx.Timing.TriggerDelayTime - MinOf(1.2, 0.12 * offset)) > 0.005 Then Reject "PowerPoint changed the animation delay."
+    If kind = msoAnimEffectWipe Then
+        If fx.EffectParameters.Direction <> msoAnimDirectionRight Then Reject "PowerPoint changed the wipe direction."
+    ElseIf kind = msoAnimEffectGrowShrink Then
+        If fx.Timing.AutoReverse <> msoTrue Then Reject "PowerPoint did not retain auto-reverse."
+        Breathe fx, False
+    End If
+End Sub
+
+Private Sub RemoveUnreturnedEffect(ByVal seq As Sequence, ByVal existing As Collection, ByVal frame As Shape, ByVal kind As MsoAnimEffect)
+    ' Some COM implementations can append before raising an error. Only remove
+    ' a single matching tail after confirming that all earlier IDs stayed put.
+    Dim i As Long, prior As Effect, tail As Effect
+    If seq.Count <> existing.Count + 1 Then Exit Sub
+    For i = 1 To existing.Count
+        Set prior = existing(i)
+        If prior.Index <> i Then Exit Sub
+        If Not (prior Is seq(i)) Then Exit Sub
+    Next i
+    Set tail = seq(seq.Count)
+    If tail.Shape.Id = frame.Id And tail.EffectType = kind Then tail.Delete
+End Sub
+
+Private Sub AnimateGroup(ByVal s As Slide, ByVal targets As Collection, ByVal kind As MsoAnimEffect, Optional ByVal cascade As Boolean = False)
+    Dim ordered As Collection, frame As Shape, seq As Sequence, fx As Effect, trigger As MsoAnimTriggerType
+    Dim dur As Double, message As String, initial As Long, i As Long
+    Dim added As New Collection, existing As New Collection, prior As Effect
+    Set ordered = OrderedFrames(s, targets, cascade)
     dur = Val(GetSetting(APPNAME, SECTION, "Duration", "0.65"))
     If dur < 0.1 Or dur > 10 Then dur = 0.65
-    Set a = s.TimeLine.MainSequence.AddEffect(Shape:=frame, effectId:=kind, trigger:=msoAnimTriggerOnPageClick)
-    a.Timing.Duration = dur
-    If kind = msoAnimEffectGrowShrink Then
-        a.Timing.AutoReverse = msoTrue
-        ' Set amplitude on existing scale behavior when available.
-        Dim bh As AnimationBehavior
-        For Each bh In a.Behaviors
-            If bh.Type = msoAnimTypeScale Then
-                bh.ScaleEffect.FromX = 100: bh.ScaleEffect.FromY = 100
-                bh.ScaleEffect.ToX = 106: bh.ScaleEffect.ToY = 106
-            End If
-        Next bh
-    End If
+    Application.StartNewUndoEntry
+    Set seq = s.TimeLine.MainSequence
+    initial = seq.Count
+    For i = 1 To initial
+        existing.Add seq(i)
+    Next i
+    On Error GoTo Failed
+    For i = 1 To ordered.Count
+        Set frame = ordered(i)
+        trigger = msoAnimTriggerOnPageClick
+        If i > 1 Then trigger = msoAnimTriggerWithPrevious
+        ' AddEffect appends by default. Never rebuild existing user effects.
+        Set fx = seq.AddEffect(Shape:=frame, effectId:=kind, trigger:=trigger)
+        If seq.Count <> initial + i Then Reject "PowerPoint did not add one effect."
+        For Each prior In existing
+            If fx Is prior Then Reject "PowerPoint returned an existing effect."
+        Next prior
+        added.Add fx
+        If fx.Index <> initial + i Then Reject "PowerPoint inserted the effect out of order."
+        If fx.Shape.Id <> frame.Id Or fx.EffectType <> kind Then Reject "Unexpected animation result."
+        Set fx = seq(initial + i)
+        If fx.Shape.Id <> frame.Id Or fx.EffectType <> kind Then Reject "Unsupported effect or unsafe target."
+        If kind = msoAnimEffectWipe Then
+            fx.EffectParameters.Direction = msoAnimDirectionRight
+        ElseIf kind = msoAnimEffectGrowShrink Then
+            Breathe fx, True
+            fx.Timing.AutoReverse = msoTrue
+        End If
+        fx.Timing.Duration = dur
+        fx.Timing.TriggerDelayTime = MinOf(1.2, 0.12 * (i - 1))
+    Next i
+    ' Some hosts revise earlier timing when another effect is appended.
+    For i = 1 To ordered.Count
+        VerifyEffect seq(initial + i), ordered(i), kind, dur, i - 1
+    Next i
     Exit Sub
 Failed:
     message = Err.Description
     On Error Resume Next
-    If Not a Is Nothing Then a.Delete
+    ' Roll back only references returned by this operation, even if a host
+    ' inserted the new effect in the middle of an existing animation list.
+    For i = added.Count To 1 Step -1
+        added(i).Delete
+    Next i
+    If seq.Count <> initial Then RemoveUnreturnedEffect seq, existing, frame, kind
+    If seq.Count <> initial Then message = message & " Check the Animation Pane and use Undo."
     On Error GoTo 0
     Reject message
+End Sub
+
+Private Sub AnimateOne(ByVal s As Slide, ByVal frame As Shape, ByVal kind As MsoAnimEffect)
+    Dim targets As New Collection
+    targets.Add frame
+    AnimateGroup s, targets, kind
+End Sub
+
+' Strings come from RibbonX to keep the manually importable VBA module ASCII.
+' An English fallback also supports calling LGAnimationSample from a PPTM.
+Private Function GalleryLabels(ByVal control As IRibbonControl) As Variant
+    Dim labels As Variant
+    If control Is Nothing Then
+        labels = Split("Soft entrances|Reveal and breathe|Staggered entrance|Press Space for each effect|Press Space once for all three|Fade|Faded zoom|Ascend|Wipe|Expand|Breathe|Crystal|Jade|Amber|Unavailable", "|")
+    Else
+        labels = Split(control.Tag, "|")
+    End If
+    If UBound(labels) <> 14 Then Reject "Update the Liquid Glass Ribbon and add-in together."
+    GalleryLabels = labels
+End Function
+
+Private Function SampleText(ByVal s As Slide, ByVal caption As String, ByVal x As Single, ByVal y As Single, _
+                            ByVal w As Single, ByVal h As Single, ByVal pts As Single, ByVal ink As Long, Optional ByVal centered As Boolean = False) As Shape
+    Dim item As Shape
+    Set item = s.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    item.Fill.Visible = msoFalse
+    item.Line.Visible = msoFalse
+    With item.TextFrame
+        .AutoSize = ppAutoSizeNone
+        .WordWrap = msoFalse
+        .VerticalAnchor = msoAnchorMiddle
+        .MarginLeft = 0: .MarginRight = 0
+        .MarginTop = 0: .MarginBottom = 0
+        .TextRange.Text = caption
+        .TextRange.Font.Name = "Segoe UI"
+        .TextRange.Font.NameFarEast = "Microsoft YaHei"
+        .TextRange.Font.Size = pts
+        .TextRange.Font.Color.RGB = ink
+        If pts >= 22 Then .TextRange.Font.Bold = msoTrue
+        If centered Then .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+    End With
+    Set SampleText = item
+End Function
+
+Private Sub GalleryBackdrop(ByVal s As Slide, ByVal pageNo As Long, ByVal labels As Variant)
+    Dim item As Shape, i As Long, x As Single, y As Single, palette As Variant, hint As String
+    s.FollowMasterBackground = msoFalse
+    With s.Background.Fill
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(7, 16, 40)
+        .BackColor.RGB = RGB(24, 46, 77)
+        .TwoColorGradient msoGradientDiagonalUp, 1
+    End With
+    palette = Array(RGB(71, 145, 255), RGB(23, 221, 202), RGB(252, 155, 96))
+    For i = 0 To 2
+        x = 42 + i * 288
+        y = IIf(i = 1, 155, 226)
+        Set item = s.Shapes.AddShape(msoShapeOval, x, y, 180, 180)
+        item.Line.Visible = msoFalse
+        With item.Fill
+            .ForeColor.RGB = palette(i)
+            .BackColor.RGB = RGB(13, 32, 82)
+            .TwoColorGradient msoGradientDiagonalDown, 1
+        End With
+        Set item = s.Shapes.AddShape(msoShapeOval, x + 92, y + 6, 174, 174)
+        item.Fill.Visible = msoFalse
+        item.Line.ForeColor.RGB = palette(i)
+        item.Line.Weight = 1.5
+        item.Line.Transparency = 0.26
+    Next i
+    Set item = SampleText(s, "LIULI     /     NATIVE MOTION", 60, 33, 600, 21, 12, RGB(152, 202, 255))
+    Set item = SampleText(s, "0" & CStr(pageNo) & "     /     03", 820, 33, 125, 21, 12, RGB(152, 202, 255))
+    Set item = SampleText(s, CStr(labels(pageNo - 1)), 58, 63, 840, 62, 36, RGB(240, 249, 255))
+    Set item = s.Shapes.AddLine(60, 453, 900, 453)
+    item.Line.ForeColor.RGB = RGB(83, 106, 144)
+    item.Line.Weight = 0.7
+    hint = CStr(labels(3))
+    If pageNo = 3 Then hint = CStr(labels(4))
+    Set item = SampleText(s, hint, 60, 468, 630, 32, 15, RGB(201, 223, 245))
+    Set item = SampleText(s, "F5     /     SPACE", 777, 468, 165, 32, 12, RGB(152, 202, 255))
+End Sub
+
+Private Sub GalleryMotion(ByVal s As Slide, ByVal cards As Collection, ByVal kind As MsoAnimEffect, _
+                          ByVal cascade As Boolean, ByVal description As String, ByVal unavailable As String, ByRef warnings As String)
+    Dim item As Shape, reason As String, x As Single
+    On Error GoTo Unsupported
+    AnimateGroup s, cards, kind, cascade
+    Exit Sub
+Unsupported:
+    reason = Err.Description
+    On Error GoTo 0
+    x = cards(1).Left
+    Set item = SampleText(s, unavailable, x, 409, 264, 25, 13, RGB(255, 184, 144), True)
+    warnings = warnings & vbCrLf & description & " - " & reason
+End Sub
+
+Private Sub BuildGallerySlide(ByVal doc As Presentation, ByVal pageNo As Long, ByVal labels As Variant, ByRef warnings As String)
+    Dim s As Slide, item As Shape, card As Shape, cards As New Collection, one As Collection
+    Dim presets As Variant, kinds As Variant, i As Long, pos As Long, caption As String, x As Single
+    Set s = doc.Slides.Add(pageNo, ppLayoutBlank)
+    GalleryBackdrop s, pageNo, labels
+    presets = Array("crystal", "jade", "amber")
+    kinds = Array(msoAnimEffectFade, msoAnimEffectFadedZoom, msoAnimEffectAscend, msoAnimEffectWipe, msoAnimEffectExpand, msoAnimEffectGrowShrink)
+    For i = 0 To 2
+        pos = (pageNo - 1) * 3 + i
+        caption = CStr(labels(5 + pos))
+        x = 60 + 288 * i
+        Set item = SampleText(s, caption, x, 202, 264, 162, 26, RGB(251, 253, 255), True)
+        Set card = RenderOne(s, item, CStr(presets(i)), "static", "radius=0.18;readable=2;profile=0.65")
+        cards.Add card
+    Next i
+    If pageNo = 3 Then
+        GalleryMotion s, cards, msoAnimEffectAscend, True, CStr(labels(2)), CStr(labels(14)), warnings
+    Else
+        For i = 1 To 3
+            pos = (pageNo - 1) * 3 + i - 1
+            Set one = New Collection
+            one.Add cards(i)
+            GalleryMotion s, one, CLng(kinds(pos)), False, CStr(labels(5 + pos)), CStr(labels(14)), warnings
+        Next i
+    End If
+End Sub
+
+Public Sub LGAnimationGallery(control As IRibbonControl)
+    Dim doc As Presentation, labels As Variant, i As Long, warnings As String, reason As String
+    On Error GoTo Failed
+    labels = GalleryLabels(control)
+    Set doc = Presentations.Add(msoTrue)
+    doc.PageSetup.SlideWidth = 960
+    doc.PageSetup.SlideHeight = 540
+    For i = 1 To 3
+        BuildGallerySlide doc, i, labels, warnings
+    Next i
+    doc.Windows(1).View.GotoSlide 1
+    If warnings <> "" Then MsgBox "These samples could not be added:" & warnings, vbExclamation, "Liquid Glass"
+    Exit Sub
+Failed:
+    reason = Err.Description
+    On Error Resume Next
+    If Not doc Is Nothing Then
+        doc.Saved = msoTrue
+        doc.Close
+    End If
+    MsgBox reason, vbExclamation, "Liquid Glass"
+End Sub
+
+Public Sub LGAnimationSample()
+    Dim control As IRibbonControl
+    LGAnimationGallery control
 End Sub
 
 ' Explicit Windows host smoke test. Runs only on a new, temporary presentation.
@@ -978,6 +1658,103 @@ Public Sub LGGroupSmoke()
     Exit Sub
 Failed:
     MsgBox Err.Description, vbCritical, "Liquid Glass"
+End Sub
+
+' Run in LGGroupProbe's disposable deck only. Exercise rotation without
+' rebuilding a group, sync across slides, and derive a real dual-card GIF.
+Private Sub ProbeLinkedPair(ByVal doc As Presentation, ByVal s As Slide, ByVal frame As Shape, ByVal second As Shape, ByRef phase As String)
+    Dim sample As Slide, derived As Slide, lowCard As Shape, highCard As Shape, shapeA As Shape, shapeB As Shape
+    Dim checked As Shape, source As Shape, plate As Shape, pair As Shape, bg As Shape, fg As Shape
+    Dim targets As New Collection, linkedID As String, prior As Long, count As Long, approved As Collection
+    phase = "rotate in place"
+    prior = frame.Id
+    frame.Rotation = 18
+    Set checked = RenderOne(s, frame, "jade", "static", "light=45;readable=1")
+    If checked.Id <> prior Or Abs(Clockwise(checked) - 18) > 0.01 Then Reject "Rotation changed on refresh."
+    frame.Rotation = 0
+    phase = "link two styles"
+    Set checked = RenderOne(s, second, "crystal", "static", "readable=2")
+    targets.Add frame
+    targets.Add second
+    SetStyleLinks s, targets, True
+    InspectPair frame, source, plate
+    linkedID = StyleID(source)
+    If Len(linkedID) <> 32 Then Reject "Missing style ID."
+    InspectPair second, source, plate
+    If StyleID(source) <> linkedID Or source.Tags.Item(PRESETKEY) <> "CRYSTAL" Then Reject "Link changed appearance."
+    phase = "copy linked style to another page"
+    Set sample = doc.Slides.Add(2, ppLayoutBlank)
+    Set bg = sample.Shapes.AddShape(msoShapeRectangle, 20, 20, 350, 130)
+    bg.Fill.ForeColor.RGB = RGB(16, 100, 182)
+    Set shapeA = sample.Shapes.AddTextbox(msoTextOrientationHorizontal, 40, 60, 138, 55)
+    shapeA.TextFrame.AutoSize = ppAutoSizeNone
+    shapeA.TextFrame.TextRange.Text = "First"
+    Set shapeB = sample.Shapes.AddTextbox(msoTextOrientationHorizontal, 202, 60, 138, 55)
+    shapeB.TextFrame.AutoSize = ppAutoSizeNone
+    shapeB.TextFrame.TextRange.Text = "Last"
+    Set fg = sample.Shapes.AddShape(msoShapeOval, 300, 70, 15, 15)
+    Set lowCard = RenderOne(sample, shapeA, "amber", "static", "preset", False, linkedID)
+    Set highCard = RenderOne(sample, shapeB, "diamond", "static")
+    phase = "sync while keeping local backing"
+    count = SyncLinked(s, frame)
+    If count <> 3 Then Reject "Wrong number of linked members."
+    InspectPair second, source, plate
+    If source.Tags.Item(PRESETKEY) <> "JADE" Or InStr(source.Tags.Item(MATOPT), "READABLE=2") = 0 Then Reject "Local backing changed."
+    InspectPair lowCard, source, plate
+    If source.Tags.Item(PRESETKEY) <> "JADE" Or source.Tags.Item(MATOPT) <> "LIGHT=45" Then Reject "Cross-slide sync failed."
+    InspectPair highCard, source, plate
+    If source.Tags.Item(PRESETKEY) <> "DIAMOND" Or StyleID(source) <> "" Then Reject "Unlinked style changed."
+    SetStyleLinks s, targets, False
+    InspectPair second, source, plate
+    If StyleID(source) <> "" Then Reject "Unlink failed."
+    phase = "derive paired text boxes on a new slide"
+    Set derived = CreatePairPage(sample, lowCard, highCard)
+    If sample.Shapes.Count <> 4 Or derived.Shapes.Count <> 3 Or derived.SlideIndex <> 3 Then Reject "Pair structure changed."
+    If derived.Shapes(1).Name <> bg.Name Or derived.Shapes(3).Name <> fg.Name Then Reject "Pair changed unrelated layers."
+    InspectPair lowCard, source, plate
+    If StyleID(source) <> linkedID Or source.TextFrame.TextRange.Text <> "First" Then Reject "Pair edited the source."
+    InspectPair highCard, source, plate
+    Set pair = derived.Shapes(2)
+    Set approved = PageTargets(derived)
+    If approved.Count <> 0 Or pair.GroupItems.Count <> 3 Then Reject "Pair mistaken for a refreshable component."
+    If Detached(pair.GroupItems(2)) Or StyleID(pair.GroupItems(2)) <> "" Then Reject "Pair retained tags."
+    If pair.GroupItems(2).TextFrame.TextRange.Text <> "First" Or pair.GroupItems(3).TextFrame.TextRange.Text <> "Last" Then Reject "Pair text changed."
+    phase = "animate a finished pair"
+    AnimateOne derived, pair, msoAnimEffectAscend
+    If derived.TimeLine.MainSequence(1).Shape.Id <> pair.Id Then Reject "Pair animation moved off the group."
+    derived.Delete
+    sample.Delete
+End Sub
+
+' Keep the first native fade in place during all additional checks.
+Private Sub ProbeNative(ByVal s As Slide, ByVal frame As Shape, ByVal second As Shape, ByVal bg As Shape, ByRef phase As String)
+    Dim kind As Variant, seq As Sequence, cards As New Collection, invalid As New Collection, blocked As Boolean
+    Set seq = s.TimeLine.MainSequence
+    For Each kind In Array(msoAnimEffectFadedZoom, msoAnimEffectGrowShrink, msoAnimEffectAscend, msoAnimEffectWipe, msoAnimEffectExpand)
+        phase = "native effect " & CStr(kind)
+        AnimateOne s, second, CLng(kind)
+        If seq.Count <> 2 Or seq(2).Shape.Id <> second.Id Or seq(2).EffectType <> CLng(kind) Then Reject "Animation target changed."
+        seq(2).Delete
+    Next kind
+    phase = "reject a mixed selection before animation"
+    invalid.Add frame
+    invalid.Add bg
+    On Error Resume Next
+    Err.Clear
+    AnimateGroup s, invalid, msoAnimEffectAscend, True
+    blocked = Err.Number <> 0
+    On Error GoTo 0
+    If Not blocked Or seq.Count <> 1 Then Reject "Unexpected partial animation."
+    phase = "stagger by visual position"
+    cards.Add second
+    cards.Add frame
+    AnimateGroup s, cards, msoAnimEffectAscend, True
+    If seq.Count <> 3 Or seq(2).Shape.Id <> frame.Id Or seq(3).Shape.Id <> second.Id Then Reject "Stagger order changed."
+    If seq(2).Timing.TriggerType <> msoAnimTriggerOnPageClick Or seq(3).Timing.TriggerType <> msoAnimTriggerWithPrevious Then Reject "Extra click in stagger."
+    If Abs(seq(3).Timing.TriggerDelayTime - 0.12) > 0.005 Then Reject "Missing stagger delay."
+    If seq(1).Shape.Id <> frame.Id Or seq(1).EffectType <> msoAnimEffectFade Then Reject "Original animation changed."
+    seq(3).Delete
+    seq(2).Delete
 End Sub
 
 Public Function LGGroupProbe() As String
@@ -1014,6 +1791,7 @@ Public Function LGGroupProbe() As String
     If uid = second.Tags.Item(INSTANCEKEY) Then Reject "IDs collided."
     If SelectedFrame(plate).Id <> frame.Id Or SelectedFrame(sh).Id <> frame.Id Then Reject "Member selection failed."
     If BackingMode(sh) <> "1" Then Reject "Dark text detection failed."
+    ProbeLinkedPair doc, s, frame, second, phase
     phase = "duplicate and remove copy"
     Set members = frame.Duplicate
     Set clone = members(1)
@@ -1030,12 +1808,13 @@ Public Function LGGroupProbe() As String
     sh.TextFrame.TextRange.Text = "Edited"
     initialId = frame.Id
     plateId = plate.Id
-    AnimateGroup s, frame, msoAnimEffectFade
+    AnimateOne s, frame, msoAnimEffectFade
     Set result = RenderOne(s, frame, "amber", "static", "readable=1;profile=0.2")
     InspectPair result, sh, plate
     If result.Id <> initialId Or plate.Id <> plateId Or result.Tags.Item(INSTANCEKEY) <> uid Then Reject "Static component was replaced."
     If s.TimeLine.MainSequence.Count <> 1 Then Reject "Expected one group animation."
     If s.TimeLine.MainSequence(1).Shape.Id <> initialId Then Reject "Animation moved off the group."
+    ProbeNative s, frame, second, bg, phase
     phase = "protect animation"
     On Error Resume Next
     Err.Clear
@@ -1047,6 +1826,10 @@ Public Function LGGroupProbe() As String
     Set second = RenderOne(s, second, "", "fusion")
     InspectPair second, sh, plate
     If plate.Type <> msoPicture Then Reject "Fusion must embed a picture."
+    phase = "native entrance on a GIF group"
+    AnimateOne s, second, msoAnimEffectFade
+    If s.TimeLine.MainSequence(2).Shape.Id <> second.Id Then Reject "GIF entrance moved off the group."
+    s.TimeLine.MainSequence(2).Delete
     Set restored = RemoveComponent(s, second)
     If Detached(restored) Or restored.Fill.Visible <> msoFalse Or restored.Line.Visible <> msoTrue Then Reject "Original formatting did not return."
     If restored.TextFrame.TextRange.Text <> "Second" Then Reject "Source text changed."
@@ -1069,7 +1852,7 @@ Public Function LGGroupProbe() As String
     blocked = Err.Number <> 0
     On Error GoTo Failed
     If Not blocked Or s.Shapes.Count <> 4 Then Reject "Detached layer accepted."
-    LGGroupProbe = "PASS: groups, copy, formatting, animation, static refresh, GIF, PPTX reopen, detached-layer protection."
+    LGGroupProbe = "PASS: groups, rotation, style sync, paired cards, copy, formatting, seven native presets, static refresh, GIF, PPTX reopen, detached-layer protection."
 CleanUp:
     On Error Resume Next
     If Not doc Is Nothing Then

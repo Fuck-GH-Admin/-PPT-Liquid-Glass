@@ -68,6 +68,128 @@ class AdapterContract(unittest.TestCase):
         self.assertIn("maskPlate.Visible = msoFalse", procedure("RenderOne"))
         self.assertIn('path & ".txt"', procedure("ReadStudioResult"))
 
+    def test_rotation_only_in_temporary_export(self):
+        render = procedure("RenderOne")
+        self.assertIn("If flow Then EnsureFlat frame", render)
+        self.assertIn("CheckPageBounds frame, sw, shgt", render)
+        self.assertNotRegex(render, r"(?:frame|sh)\.Rotation\s*=")
+        self.assertLess(render.index("clone.Export bg"), render.index("clone.Shapes(1).Rotation = 0"))
+        self.assertLess(render.index("clone.Shapes(1).Rotation = 0"), render.index("clone.Export maskPath"))
+        self.assertIn('" --rotation " & Trim$(Str$(Clockwise(frame)))', render)
+        self.assertIn("If frame.Type <> msoGroup Then", procedure("CheckGeometry"))
+        self.assertIn("EnsureFlat frame", procedure("CheckGeometry"))
+        self.assertIn("EnsureFlat frame", procedure("RemoveComponent"))
+        self.assertIn("Abs(Sin(angle))", procedure("CheckPageBounds"))
+
+    def test_style_scope_and_recovery(self):
+        self.assertIn('STYLEKEY As String = "LG_STYLE_ID"', VBA)
+        self.assertIn("STYLEKEY", procedure("Metadata"))
+        self.assertIn("WriteTag source, STYLEKEY, linkedID", procedure("MarkSource"))
+        self.assertIn("copiedDoc Is ActivePresentation", procedure("LGPasteStyle"))
+        self.assertNotIn("copiedStyleID", procedure("RefreshSlides"))
+        links, sync = procedure("SetStyleLinks"), procedure("SyncLinked")
+        self.assertIn("chosen = NewInstance()", links)
+        self.assertLess(links.index("chosen <> id"), links.index("WriteTag members(i)"))
+        self.assertIn("For i = affected To 1 Step -1", links)
+        self.assertIn("Set deck = ActivePresentation", sync)
+        self.assertIn("For Each page In deck.Slides", sync)
+        self.assertIn("If IsLinkedStill(frame, id) Then", sync)
+        self.assertLess(sync.index("WithLocalBacking"), sync.index("RenderOne("))
+        self.assertIn('If Trim$(pair(0)) <> "readable"', procedure("WithLocalBacking"))
+        self.assertIn("SyncLinked(s, frame)", procedure("ProbeLinkedPair"))
+
+    def test_pair_uses_two_disposable_slides(self):
+        pair, source = procedure("CreatePairPage"), procedure("PairSource")
+        self.assertIn("targets.Count <> 2", procedure("LGPair"))
+        self.assertIn("CheckRegroup", source)
+        self.assertIn("msoTextBox", source)
+        self.assertIn("upper.ZOrderPosition <> z + 1", pair)
+        self.assertEqual(pair.count("origin.Duplicate"), 2)
+        self.assertIn("For i = tmpSlide.Shapes.Count To z Step -1", pair)
+        self.assertLess(pair.index("tmpSlide.Delete"), pair.index("shell.Run"))
+        self.assertLess(pair.index("shell.Run"), pair.rindex("origin.Duplicate"))
+        self.assertLess(pair.rindex("origin.Duplicate"), pair.index("ExtractText"))
+        self.assertNotIn("origin.Shapes(", pair)
+        self.assertIn("RestoreTags source, oldTags, True", procedure("ExtractText"))
+        self.assertIn('result.Name = "LIULI Pair ', pair)
+        self.assertIn("Array(z, z + 1, z + 2)).Group", pair)
+        self.assertIn("Set CreatePairPage = tmpSlide", pair)
+        self.assertIn("tmpSlide.Delete", pair[pair.index("CleanUp:"):])
+        self.assertIn("CreatePairPage(sample, lowCard, highCard)", procedure("ProbeLinkedPair"))
+
+    def test_native_effect_mapping_and_recovery(self):
+        # MsoAnimEffect names from the PowerPoint type library. Keep the
+        # original three callback IDs even when their visible labels evolve.
+        names = {
+            "LGFade": ("淡入", "Fade"),
+            "LGZoom": ("柔焦缩放", "FadedZoom"),
+            "LGShimmer": ("轻呼吸", "GrowShrink"),
+            "LGAscend": ("水滴浮入", "Ascend"),
+            "LGWipe": ("横向流展", "Wipe"),
+            "LGExpand": ("凝结展开", "Expand"),
+            "LGCascade": ("错峰浮入", "Ascend"),
+        }
+        ribbon = ET.parse(ROOT / "office" / "customUI.xml")
+        buttons = {e.get("onAction"): e for e in ribbon.iter() if e.get("onAction")}
+        for callback, (label, kind) in names.items():
+            with self.subTest(callback=callback):
+                self.assertEqual(buttons[callback].get("label"), label)
+                self.assertIn("AddNativeEffect msoAnimEffect" + kind, procedure(callback))
+        self.assertIn("msoAnimEffectAscend, True", procedure("LGCascade"))
+        self.assertIn("Resolve s, frame", procedure("OrderedFrames"))
+        self.assertIn("targets.Count < 2", procedure("OrderedFrames"))
+        sort = procedure("ComesFirst")
+        self.assertLess(sort.index("a.Left"), sort.index("a.Top"))
+        self.assertLess(sort.index("a.Top"), sort.index("a.ZOrderPosition"))
+        animate, verify = procedure("AnimateGroup"), procedure("VerifyEffect")
+        self.assertLess(animate.index("OrderedFrames"), animate.index(".AddEffect("))
+        self.assertLess(animate.index("added.Add fx"), animate.index("fx.Index <>"))
+        self.assertIn("msoAnimTriggerWithPrevious", animate)
+        self.assertIn("MinOf(1.2, 0.12 * (i - 1))", animate)
+        self.assertIn("For i = added.Count To 1 Step -1", animate)
+        self.assertIn("added(i).Delete", animate)
+        self.assertNotIn("seq(i).Delete", animate)
+        self.assertIn("RemoveUnreturnedEffect seq, existing", animate)
+        self.assertIn("prior Is seq(i)", procedure("RemoveUnreturnedEffect"))
+        self.assertNotIn("InteractiveSequences", animate)
+        for check in ("fx.Shape.Id <> frame.Id", "fx.EffectType <> kind", "fx.Timing.Duration",
+                      "fx.Timing.TriggerDelayTime", "fx.Timing.TriggerType", "msoAnimDirectionRight",
+                      "AutoReverse <> msoTrue", "Breathe fx, False"):
+            self.assertIn(check, verify)
+        breathe = procedure("Breathe")
+        for check in ("msoAnimTypeScale", "If Not found Then Reject", ".FromX = 100", ".ToX = 104",
+                      ".FromY = 100", ".ToY = 104", "Abs(.ToY - 104)"):
+            self.assertIn(check, breathe)
+        self.assertIn("ProbeNative s, frame, second, bg", procedure("LGGroupProbe"))
+
+    def test_pair_only_identified_for_animation(self):
+        pair = procedure("PairAnimationTarget")
+        for guard in ('"LIULI Pair"', 'suffix Like "*[!0-9]*"', "frame.Child = msoTrue",
+                      "frame.GroupItems.Count <> 3", "HasGlassData(frame)", "HasGlassData(member)",
+                      "GroupItems(1).Type <> msoPicture", "GroupItems(2).Type <> msoTextBox",
+                      "GroupItems(3).Type <> msoTextBox"):
+            self.assertIn(guard, pair)
+        self.assertIn("PairAnimationTarget(s, frame)", procedure("OrderedFrames"))
+        self.assertNotIn("PairAnimationTarget", procedure("Resolve"))
+        self.assertNotIn("PairAnimationTarget", procedure("PageTargets"))
+        self.assertIn("AnimateOne derived, pair", procedure("ProbeLinkedPair"))
+
+    def test_native_gallery_has_own_unsaved_deck(self):
+        ribbon = ET.parse(ROOT / "office" / "customUI.xml")
+        gallery = next(e for e in ribbon.iter() if e.get("onAction") == "LGAnimationGallery")
+        labels = gallery.get("tag").split("|")
+        self.assertEqual(len(labels), 15)
+        self.assertEqual(labels[5:11], ["淡入", "柔焦缩放", "水滴浮入", "横向流展", "凝结展开", "轻呼吸"])
+        callback, build = procedure("LGAnimationGallery"), procedure("BuildGallerySlide")
+        self.assertIn("Set doc = Presentations.Add(msoTrue)", callback)
+        self.assertIn("For i = 1 To 3", callback)
+        self.assertIn("doc.Windows(1).View.GotoSlide 1", callback)
+        self.assertNotIn("ActivePresentation", callback)
+        self.assertNotIn(".SaveAs", callback)
+        self.assertIn("Set card = RenderOne(s, item", build)
+        self.assertIn("GalleryMotion s, cards, msoAnimEffectAscend, True", build)
+        self.assertIn("AnimateGroup s, cards, kind, cascade", procedure("GalleryMotion"))
+
     def test_windows_module_layout(self):
         # Imported via VBComponents.Import, including on non-English Windows.
         self.assertTrue(VBA.isascii())
@@ -79,6 +201,31 @@ class AdapterContract(unittest.TestCase):
 
 
 class RendererProcessTest(unittest.TestCase):
+    def test_paired_text_box_protocol(self):
+        pair = procedure("CreatePairPage")
+        self.assertIn(r"\src\pair.py", pair)
+        self.assertIn('PairArguments(a) & " --second " & PairArguments(b)', pair)
+        with tempfile.TemporaryDirectory(prefix="Pair CLI ") as tmp:
+            bg, out = Path(tmp) / "slide.png", Path(tmp) / "pair.gif"
+            Image.new("RGB", (240, 144), "#427DA8").save(bg)
+            subprocess.run([sys.executable, str(SRC / "pair.py"), str(bg), str(out),
+                            "24", "34", "78", "40", "--second", "116", "34", "78", "40",
+                            "--preset", "jade", "--profile", "0.2", "--period", "2"],
+                           check=True, timeout=30)
+            with Image.open(out) as image:
+                self.assertEqual(image.size, (170, 40))
+                self.assertEqual(image.info["loop"], 0)
+                duration, opacity = 0, set()
+                for i in range(image.n_frames):
+                    image.seek(i)
+                    duration += image.info["duration"]
+                    rgba = image.convert("RGBA")
+                    self.assertEqual(rgba.getpixel((39, 20))[3], 255)
+                    self.assertEqual(rgba.getpixel((131, 20))[3], 255)
+                    opacity.add(rgba.getpixel((85, 20))[3])
+                self.assertEqual(duration, 2000)
+                self.assertEqual(opacity, {0, 255})
+
     def test_windows_cli_protocol(self):
         with tempfile.TemporaryDirectory(prefix="Glass CLI ") as tmp:
             tmp = Path(tmp)
@@ -98,6 +245,8 @@ class RendererProcessTest(unittest.TestCase):
             for script, ext, options in [
                 ("materials.py", "png", optical),
                 ("glass.py", "png", classic),
+                ("materials.py", "png", optical + ["--rotation", "12"]),
+                ("glass.py", "png", classic + ["--rotation", "348"]),
                 ("animation.py", "gif", optical + motion),
                 ("glass.py", "gif", classic + motion),
             ]:

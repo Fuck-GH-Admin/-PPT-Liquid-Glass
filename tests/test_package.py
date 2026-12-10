@@ -13,6 +13,8 @@ class PackageTest(unittest.TestCase):
             "LGRefresh", "LGRemove", "LGSettings", "LGFade", "LGZoom", "LGShimmer",
             "LGQuickPreset", "LGStudio", "LGFusion", "LGReadable", "LGCopyStyle",
             "LGPasteStyle", "LGRefreshPage", "LGRefreshAll", "LGStylePage",
+            "LGLinkStyle", "LGSyncStyle", "LGUnlinkStyle", "LGPair",
+            "LGAscend", "LGWipe", "LGExpand", "LGCascade", "LGAnimationGallery",
         }
         ids = [e.get("id") for e in xml.iter() if e.get("id")]
         self.assertEqual(len(set(ids)), len(ids))

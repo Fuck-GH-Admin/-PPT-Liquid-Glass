@@ -42,15 +42,25 @@ function report(e){(root.alert||console.error)(String(e && e.message || e))}
 function best(fn){try{return fn()}catch(e){console.warn("Liquid Glass cleanup:",e)}}
 function startUndo(c){if(typeof c.app.StartNewUndoEntry==="function")c.app.StartNewUndoEntry()}
 function duplicateSlide(c){
-    const slides=c.pres.Slides, index=c.slide.SlideIndex, count=slides.Count;
-    const range=typeof c.slide.Duplicate==="function"
-        ? c.slide.Duplicate()
-        : slides.Range(index).Duplicate();
-    const copy=range?.Item(1);
-    if(copy)return copy;
-    // Some hosts return no range even after inserting the duplicate.
-    if(slides.Count===count+1)return slides.Item(index+1);
-    throw Error("无法复制幻灯片以导出玻璃素材。");
+    const slides=c.pres.Slides, index=Number(c.slide.SlideIndex), count=Number(slides.Count);
+    const original=c.slide.SlideID, next=index<count?slides.Item(index+1).SlideID:null;
+    if(original==null||slides.Item(index).SlideID!==original)throw Error("无法确认原页位置。");
+    // Some hosts return nothing or a stale range. Only touch a new slide at
+    // the expected position, and never use the returned range as ownership.
+    let failure;
+    try{
+        if(typeof c.slide.Duplicate==="function")c.slide.Duplicate();
+        else slides.Range(index).Duplicate();
+    }catch(e){failure=e}
+    if(Number(slides.Count)===count+1&&slides.Item(index).SlideID===original){
+        const copy=slides.Item(index+1);
+        if(copy.SlideID!=null&&copy.SlideID!==original&&copy.SlideID!==next&&
+           (next==null||slides.Item(index+2).SlideID===next)){
+            if(!failure)return copy;
+            try{copy.Delete()}catch(_){throw Error("未完成的副本无法删除，请撤销。")}
+        }
+    }
+    throw failure||Error("无法确认新副本的位置。请检查页面，必要时撤销。");
 }
 function readPng(fs,path){
     let buffer;
@@ -108,7 +118,8 @@ function cleanTemporary({fs,dir,sep}){
 }
 
 const ROLE="LG_ROLE", INSTANCE="LG_INSTANCE", VERSION="LG_VERSION", HOME="LG_HOME";
-const IDENT=[ROLE,INSTANCE,VERSION], SOURCE_TAGS=[...IDENT,MODE,PRESET,MATOPT,FILL,LINE];
+const STYLE="LG_STYLE_ID";
+const IDENT=[ROLE,INSTANCE,VERSION], SOURCE_TAGS=[...IDENT,MODE,PRESET,MATOPT,FILL,LINE,STYLE];
 const PRESETS=["clear","frost","blue",...MATERIALS];
 const damaged="组件已拆散、嵌套或图层标记不完整。请撤销拆组或恢复原组件。";
 const stale="渲染时选区、组件或下层内容已改变，请重试。";
@@ -221,14 +232,25 @@ function prepareId(c){
 function geometry(c,moving,frames=24){
     const W=Number(c.pres.PageSetup.SlideWidth),H=Number(c.pres.PageSetup.SlideHeight);
     const s=c.target||c.sh;
+    let rotation=0;
     for(const shape of [s,c.sh,c.mat].filter(Boolean)){
-        const angle=Number(shape.Rotation||0);
-        if((Math.abs(angle)>.01 && Math.abs(angle-360)>.01)||
-           Number(shape.HorizontalFlip)===-1||Number(shape.VerticalFlip)===-1)
-            throw Error("请先将旋转和翻转复原再刷新。当前画面保留。");
+        const angle=(Number(shape.Rotation??0)%360+360)%360;
+        if(!Number.isFinite(angle)||Number(shape.HorizontalFlip)||Number(shape.VerticalFlip))
+            throw Error("请先将翻转或异常角度复原。当前画面保留。");
+        if(angle>.01&&angle<359.99){
+            if(shape!==c.group||moving||(!c.mat||Number(c.mat.Type)!==1))
+                throw Error("仅支持旋转后的完整静态组。请先恢复旋转再新建、切换动图或调整子层。");
+            rotation=angle;
+        }
     }
     const x=Number(s.Left),y=Number(s.Top),w=Number(s.Width),h=Number(s.Height);
     if(![W,H,x,y,w,h].every(Number.isFinite)||Math.min(W,H,w,h)<=0||x<0||y<0||x+w>W+.01||y+h>H+.01)throw Error("形状必须完整位于幻灯片内。");
+    if(rotation){
+        const theta=rotation*Math.PI/180,cs=Math.abs(Math.cos(theta)),sn=Math.abs(Math.sin(theta));
+        const dx=(w*cs+h*sn)/2,dy=(w*sn+h*cs)/2,cx=x+w/2,cy=y+h/2;
+        if(cx-dx<-.01||cy-dy<-.01||cx+dx>W+.01||cy+dy>H+.01)
+            throw Error("旋转后的玻璃超出幻灯片，请向页面内移动后再刷新。");
+    }
     // Keep the requested duration even for a four-second loop on a large
     // component. Leave room for rounding the four edges to whole pixels.
     const pixels=moving?Math.min(600000,23600000/frames):1500000;
@@ -237,7 +259,7 @@ function geometry(c,moving,frames=24){
     const a=Math.round(x*iw/W),b=Math.round(y*ih/H);
     const rect=[a,b,Math.round((x+w)*iw/W)-a,Math.round((y+h)*ih/H)-b];
     if(rect[2]<8||rect[3]<8)throw Error("形状过小。");
-    return {iw,ih,rect};
+    return {iw,ih,rect,...(rotation?{rotation}:{})};
 }
 function style(c){
     const preset=tag(c.sh,PRESET).toLowerCase(),mode=tag(c.sh,MODE).toLowerCase();
@@ -263,7 +285,7 @@ function stamp(s){
     return data;
 }
 function signature(c){
-    return JSON.stringify([c.doc,c.slide.SlideID,c.pres.PageSetup.SlideWidth,c.pres.PageSetup.SlideHeight,
+    return JSON.stringify([c.doc,c.slide.SlideID,tag(c.sh,STYLE),c.pres.PageSetup.SlideWidth,c.pres.PageSetup.SlideHeight,
         maybe(()=>c.slide.Background.Fill.ForeColor.RGB),maybe(()=>c.slide.FollowMasterBackground),
         maybe(()=>c.slide.DisplayMasterShapes),list(c.slide.Shapes).slice(0,c.z).map(stamp)]);
 }
@@ -298,6 +320,13 @@ function capture(c,t,g,needsMask){
             for(let i=clone.Shapes.Count;i>=1;i--)if(i!==c.z)clone.Shapes.Item(i).Delete();
             let sh=clone.Shapes.Item(1);
             if(c.group){
+                // The final picture fill rotates with its parent. Export the
+                // source mask only in that parent's unrotated local frame.
+                if(g.rotation){
+                    sh.Rotation=0;
+                    if(!(Math.abs(Number(sh.Rotation))<=.01)||!matching(sh,c.group))
+                        throw Error("副本的未旋转轮廓无法对齐，已保留原件。");
+                }
                 const members=groupMembers(sh);
                 members.mat.Visible=0;
                 sh=members.sh;
@@ -315,6 +344,7 @@ function capture(c,t,g,needsMask){
     }finally{
         if(clone)best(()=>clone.Delete());
         if(maybe(()=>c.win.View.Slide.SlideID)!==c.slide.SlideID)best(()=>c.win.View.GotoSlide(c.slide.SlideIndex));
+        verifyPage(c.doc,c.slide.SlideID);
         restoreSelection(c,chosen);
     }
 }
@@ -366,6 +396,7 @@ function publishSource(source,initial,uid,meta){
     if(!initial.tags[MODE])writeTags(source,{[FILL]:initial.fill,[LINE]:initial.line});
     writeTags(source,{[PRESET]:meta.preset,[MODE]:meta.mode,
         [MATOPT]:MATERIALS.includes(meta.preset)?serializeMaterial(meta.options):""});
+    if(meta.mode==="static"&&meta.link)writeTags(source,{[STYLE]:meta.link});
     source.Fill.Visible=0;source.Line.Visible=0;
 }
 function sourceBackup(sh){
@@ -530,7 +561,11 @@ async function cancelStudio(){
 }
 async function edit(cfg,data){
     const start=await post(cfg,data);
-    if(!start.editor)throw Error("材质面板启动失败，请核对渲染服务版本。");
+    if(!start.editor)throw Error("材质工作台启动失败，请核对渲染服务版本。");
+    if(data.rotation&&start.rotation!==data.rotation){
+        await post(cfg,{mode:"cancel",editor:start.editor});
+        throw Error("本机渲染服务不支持旋转，请升级并重启服务。");
+    }
     const session=editor={cfg,id:start.editor,url:start.url,cancelled:false};
     try{
         const deadline=Date.now()+900000;
@@ -546,12 +581,12 @@ async function edit(cfg,data){
             if(Date.now()>=deadline)break;
             if(reply.status==="waiting")continue;
             if(reply.status!=="applied"||!MATERIALS.includes(reply.preset)||
-                ![undefined,"static","fusion"].includes(reply.mode))throw Error("材质面板响应异常。");
+                ![undefined,"static","fusion"].includes(reply.mode))throw Error("材质工作台响应异常。");
             serializeMaterial(reply.options);
             return reply;
         }
         await cancelStudio();
-        throw Error("材质面板已超时，请重新打开。");
+        throw Error("材质工作台已超时，请重新打开。");
     }finally{editor=null}
 }
 async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null,recheck=false}={}){
@@ -560,7 +595,7 @@ async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null,recheck
     if(!["static","flow","fusion","editor"].includes(mode)||!PRESETS.includes(preset)||(!optical&&(studio||mode==="fusion")))throw Error("无效材质。");
     if(optical)serializeMaterial(meta.options);
     if(!optical&&(Number(c.sh.Type)===5||(Number(c.sh.Type)===1&&![1,5].includes(Number(c.sh.AutoShapeType)))))
-        throw Error("请使用琉璃材质库渲染该轮廓。");
+        throw Error("请使用琉璃预设渲染该轮廓。");
     const frames=moving?Math.round((meta.options.period??options.loop)*12):0;
     const g=geometry(c,moving,frames), before=signature(c), t=temporary(c);
     try{
@@ -572,12 +607,15 @@ async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null,recheck
             opt.frames=Math.max(8,Math.min(frames,Math.floor(24000000/(g.rect[2]*g.rect[3]))));
         }
         const req={mode,preset,rect:g.rect,options:opt,...snapshot};
+        if(g.rotation)req.rotation=g.rotation;
         if(studio){
             req.loop=options.loop;
             req.initialMode=tag(c.sh,MODE).toLowerCase()==="fusion"?"fusion":"static";
         }
         const result=studio?await edit(cfg,req):await post(cfg,req);
         if(!result||(watcher!==null&&autoTimer!==watcher))return null;
+        if(!studio&&g.rotation&&result.rotation!==g.rotation)
+            throw Error("本机渲染服务不支持旋转，请升级并重启服务。");
         const live=resolveLive(c,single);
         if(signature(live)!==before||JSON.stringify(geometry(live,moving,frames))!==JSON.stringify(g))throw Error(stale);
         if(studio||recheck){
@@ -627,6 +665,250 @@ function applyMeta(meta){
     });
 }
 
+// Pair baking is a derived slide. The original groups remain the editable
+// sources. Never unpack, re-order, or hide them on the original slide.
+function pairPlan(){
+    const p=page(), cards=selectedComponents(p);
+    if(cards.length!==2||cards[0].z+1!==cards[1].z)
+        throw Error("请选择同页、层序相邻的两个玻璃组。");
+    for(const c of cards){
+        const own=style(c);
+        if(own.mode!=="static"||!MATERIALS.includes(own.preset)||Number(c.sh.Type)!==17||
+           geometry(c,false).rotation||[c.target,c.mat,c.sh].some(s=>Number(s.Visible)===0))
+            throw Error("双卡粘连需要两个可见、未旋转的静态琉璃文本框。");
+        if(Number(c.sh.Fill.Visible))throw Error("文字底色会遮住动图，请先刷新所选组件。");
+        ensureCanRegroup(c);
+    }
+    const [a,b]=cards, meta=style(a);
+    const blocks=cards.map(({target:s})=>[s.Left,s.Top,s.Width,s.Height].map(Number));
+    const x=Math.min(...blocks.map(r=>r[0])), y=Math.min(...blocks.map(r=>r[1]));
+    const w=Math.max(...blocks.map(r=>r[0]+r[2]))-x, h=Math.max(...blocks.map(r=>r[1]+r[3]))-y;
+    const W=p.pres.PageSetup.SlideWidth,H=p.pres.PageSetup.SlideHeight;
+    const scale=Math.min(2.5,2400/W,1600/H,Math.sqrt(410000/(w*h)));
+    const iw=Math.round(W*scale),ih=Math.round(H*scale);
+    const [rect,second]=blocks.map(([l,t,width,height])=>{
+        const left=Math.round(l*iw/W),top=Math.round(t*ih/H);
+        return [left,top,Math.round((l+width)*iw/W)-left,Math.round((t+height)*ih/H)-top];
+    });
+    const short=Math.min(rect[2],rect[3],second[2],second[3]);
+    if(short<8)throw Error("卡片太小，请放大后再试。");
+    function near(axis){
+        const other=1-axis;
+        const overlap=i=>Math.min(rect[i]+rect[i+2],second[i]+second[i+2])-Math.max(rect[i],second[i]);
+        const gap=-overlap(axis);
+        return gap>=1&&gap<=1.5*short&&overlap(other)>=.5*Math.min(rect[other+2],second[other+2]);
+    }
+    if(!near(0)&&!near(1))throw Error("请将两卡并排或上下靠近，留出小间隙并让相对的边至少对齐一半。");
+    const g={iw,ih,rect,second,box:[x,y,w,h]};
+    const key=JSON.stringify([a.id,b.id,signature(b),tag(a.sh,STYLE),g]);
+    return {a,b,meta,g,key};
+}
+function glassTagKeys(sh){
+    const keys=[...SOURCE_TAGS,HOME,OWNER];
+    if(typeof sh.Tags.Name==="function"){
+        for(let i=1;i<=sh.Tags.Count;i++){
+            const k=sh.Tags.Name(i);
+            if(/^LG_/i.test(k))keys.push(k);
+        }
+    }
+    return keys;
+}
+function publishPair(plan,path){
+    const {a,b,g}=plan, from=Number(a.slide.SlideIndex);
+    if(typeof a.win.View.GotoSlide!=="function")throw Error("请先切换到普通幻灯片编辑视图。");
+    startUndo(a);
+    const slide=duplicateSlide(a);
+    try{
+        const replica={...a,slide};
+        function take(c){
+            const frame=slide.Shapes.Item(c.z), members=groupMembers(frame);
+            if(members.uid!==c.uid||Number(members.sh.Type)!==17||!matching(frame,c.group))
+                throw Error("副本组件与原页不一致。");
+            const {sh,mat}=unpack(replica,frame);
+            if(!matching(sh,c.group))throw Error("副本文字位置已改变。");
+            mat.Delete();
+            writeTags(sh,Object.fromEntries(glassTagKeys(sh).map(k=>[k,""])));
+            return sh;
+        }
+        const top=take(b), bottom=take(a);
+        const shapes=slide.Shapes, pic=shapes.AddPicture(path,0,-1,...g.box);
+        placeBehind(replica,bottom,pic);
+        const z=a.z;
+        if(pic.ZOrderPosition!==z||top.ZOrderPosition!==z+2)
+            throw Error("副本图层位置异常。");
+        const range=shapes.Range([z,z+1,z+2]);
+        if(Number(range.Count)!==3||!list(range).every(s=>[pic.Id,bottom.Id,top.Id].includes(s.Id)))
+            throw Error("无法定位粘连成员。");
+        range.Group();
+        const group=shapes.Item(z);
+        if(shapes.Count!==a.slide.Shapes.Count-1||Number(group.Type)!==6||
+           list(group.GroupItems).map(s=>Number(s.Type)).join(",")!=="13,17,17")
+            throw Error("粘连组合创建失败。");
+        group.Name="LIULI Pair "+String(group.Id);
+        switchTo(a,slide.SlideID,from+1);
+        best(()=>group.Select());
+        return group;
+    }catch(e){
+        try{slide.Delete()}catch(_){throw Error("未完成的副本无法删除，请撤销。"+e.message)}
+        if(maybe(()=>page().doc)===a.doc){
+            if(!maybe(()=>verifyPage(a.doc,a.slide.SlideID)))best(()=>switchTo(a,a.slide.SlideID,from));
+            if(maybe(()=>verifyPage(a.doc,a.slide.SlideID)))restoreSelection(a,[a.group,b.group]);
+        }
+        throw e;
+    }
+}
+function pair(){
+    return lock(async()=>{
+        const original=pairPlan(), cfg=await config(), plan=pairPlan();
+        if(original.key!==plan.key)throw Error(stale);
+        const {a,g,meta}=plan,t=temporary(a);
+        try{
+            const shot=capture(a,t,g,false);
+            const result=await post(cfg,{mode:"pair",background:shot.background,
+                rect:g.rect,second:g.second,preset:meta.preset,options:meta.options});
+            if(!result.asset||result.suffix!==".gif")throw Error("未收到粘连 GIF，请升级并重启本机服务。");
+            const live=pairPlan();
+            if(live.key!==plan.key)throw Error(stale);
+            const check=temporary(live.a);
+            try{
+                if(!sameRaster(shot.background,capture(live.a,check,g,false).background))throw Error(stale);
+            }finally{cleanTemporary(check)}
+            const path=t.dir+t.sep+"glass.gif";
+            const bytes=atob(result.asset);
+            const size=i=>Math.max(g.rect[i]+g.rect[i+2],g.second[i]+g.second[i+2])-Math.min(g.rect[i],g.second[i]);
+            const word=i=>bytes.charCodeAt(i)+256*bytes.charCodeAt(i+1);
+            if(!/^GIF8[79]a/.test(bytes)||word(6)!==size(0)||word(8)!==size(1))
+                throw Error("粘连动图格式或尺寸异常，已保留原页。");
+            t.fs.writeAsBinaryString(path,bytes);
+            if(!t.fs.Exists(path))throw Error("无法写入粘连动图。");
+            return publishPair(live,path);
+        }finally{cleanTemporary(t)}
+    });
+}
+
+function linkedId(sh){
+    const id=tag(sh,STYLE).toUpperCase();
+    if(id&&!/^[0-9A-F]{32}$/.test(id))throw Error("样式标识损坏，请先取消关联。");
+    return id;
+}
+function selectedComponents(p){
+    const selected=new Map();
+    for(const sh of selectedShapes(p)){
+        const c=context(p,sh);
+        if(!c.group)throw Error("请先应用玻璃材质，再选择完整组件。");
+        selected.set(c.id,c);
+    }
+    return [...selected.values()].sort((a,b)=>a.z-b.z);
+}
+function linkStyle(remove=false){
+    if(busy)throw Error("正在渲染，请稍后再试。");
+    const p=page(), targets=selectedComponents(p);
+    if(!remove&&targets.some(c=>style(c).mode!=="static"))throw Error("仅可关联静态玻璃。");
+    const ids=new Set(remove?[]:targets.map(c=>linkedId(c.sh)).filter(Boolean));
+    if(ids.size>1)throw Error("选区包含多个关联样式。请先取消不需要的关联。");
+    const value=remove?"":ids.size?[...ids][0]:uuid();
+    const changed=[];
+    startUndo(p);
+    try{
+        for(const c of targets){
+            changed.push([c.sh,tag(c.sh,STYLE)]);
+            writeTags(c.sh,{[STYLE]:value});
+        }
+    }catch(e){
+        for(const [sh,old] of changed.reverse())best(()=>writeTags(sh,{[STYLE]:old}));
+        throw e;
+    }
+    report(remove?"已取消关联，外观不变。":targets.length>1?
+        "已关联 "+targets.length+" 个组件。选中一个，点“同步同款”即可统一材质。":
+        "已设关联。点“复制材质”并在其他选区点“粘贴材质”，即可跨页联动。");
+}
+function linkedAppearance(base,to){
+    const options={...base.options};
+    // Readability adjusts the local text backing, independent of the family.
+    delete options.readable;
+    if(MATERIALS.includes(base.preset)){
+        if(to.options.readable!==undefined)options.readable=to.options.readable;
+        serializeMaterial(options);
+    }else if(to.options.readable){
+        throw Error("经典玻璃无法保留目标文字衬底。请改用琉璃预设或取消该目标的关联。");
+    }
+    return {...base,options};
+}
+function copyStyle(){
+    if(busy)throw Error("正在渲染，请稍后再试。");
+    const c=selection();
+    const data=style(c),link=data.mode==="static"?linkedId(c.sh):"";
+    clipboard={data,link,doc:c.doc};
+    report(link?"已复制关联样式。套用到同一文稿的选区会加入关联。":"已复制 "+data.preset+" 样式。");
+}
+function verifyPage(doc,id){
+    const live=page();
+    if(live.doc!==doc||live.slide.SlideID!==id)throw Error(stale);
+    return live;
+}
+function switchTo(p,id,index){
+    if(typeof p.win.View.GotoSlide!=="function")throw Error("当前视图无法切换页面。请使用普通编辑视图。");
+    p.win.View.GotoSlide(index);
+    return verifyPage(p.doc,id);
+}
+function syncStyle(){
+    return lock(async()=>{
+        const source=selection(),base=style(source),link=linkedId(source.sh);
+        if(!link||!source.group||base.mode!=="static")throw Error("请选择一组已关联的静态玻璃。");
+        const origin=source.slide.SlideID, slides=list(source.pres.Slides);
+        const plan=[];
+        // Inspect the whole family first. Any unsupported target stops before
+        // the first write. Keep the layer order so upper cards see new pixels.
+        for(const slide of slides){
+            for(const g of list(slide.Shapes)){
+                if(Number(g.Type)!==6||role(g)!=="GROUP")continue;
+                if(!list(g.GroupItems).some(sh=>tag(sh,STYLE).toUpperCase()===link))continue;
+                const c=context({...source,slide},g);
+                const own=style(c);
+                if(own.mode!=="static"||linkedId(c.sh)!==link)continue;
+                const meta=linkedAppearance(base,own);
+                geometry(c,false);
+                if(!MATERIALS.includes(meta.preset)&&(Number(c.sh.Type)===5||
+                   (Number(c.sh.Type)===1&&![1,5].includes(Number(c.sh.AutoShapeType)))))
+                    throw Error("经典材质不支持关联中的异形。请选择一个琉璃预设。");
+                plan.push({id:c.id,uid:c.uid,sourceId:c.sh.Id,pageId:slide.SlideID,index:slide.SlideIndex,
+                           prior:JSON.stringify(stamp(g)),meta});
+            }
+        }
+        if(plan.length<2)throw Error("当前文稿中没有其他已关联的静态组件。");
+        if(plan.some(row=>row.pageId!==origin)&&typeof source.win.View.GotoSlide!=="function")
+            throw Error("当前视图无法跨页同步。请使用普通编辑视图。");
+        const cfg=await config();
+        resolveLive(source,true);
+        let active=origin, completed=0;
+        try{
+            for(const row of plan){
+                let p=verifyPage(source.doc,active);
+                if(p.pres.Slides.Count!==slides.length||p.pres.Slides.Item(row.index).SlideID!==row.pageId)throw Error(stale);
+                if(row.pageId!==active){
+                    p=switchTo(p,row.pageId,row.index);
+                    active=row.pageId;
+                }
+                const c=context(p,byId(p.slide,row.id)||{});
+                if(c.uid!==row.uid||c.sh.Id!==row.sourceId||linkedId(c.sh)!==link||
+                   JSON.stringify(stamp(c.target))!==row.prior)throw Error(stale);
+                await renderOne(c,row.meta,cfg,{single:false,focus:false});
+                completed++;
+            }
+        }catch(e){
+            throw Error("同步已暂停，已完成 "+completed+"/"+plan.length+"。"+e.message);
+        }finally{
+            // Never steal focus back if the user switched documents/pages.
+            const p=maybe(()=>verifyPage(source.doc,active));
+            if(p){
+                const back=active===origin?p:maybe(()=>switchTo(p,origin,source.slide.SlideIndex));
+                if(back)best(()=>byId(back.slide,source.id).Select());
+            }
+        }
+        report("已同步 "+completed+" 个静态组件，保留各自的文字衬底。");
+    });
+}
+
 // Refresh and style batches are ordered bottom-to-top. Resolve the ID again
 // before each capture, because migration from two loose shapes changes indexes.
 function pageTargets(p){
@@ -634,7 +916,7 @@ function pageTargets(p){
 }
 function batch(paste=false,wholePage=true,fixed=null){
     return lock(async()=>{
-        if(paste&&!clipboard)throw Error("请先选中一块玻璃并复制样式。");
+        if(paste&&!clipboard)throw Error("请先选中一块玻璃并点“复制材质”。");
         const p=page(), chosen=maybe(()=>selectedShapes(p),[]);
         const unique=new Map();
         for(const sh of wholePage?pageTargets(p):chosen){
@@ -645,11 +927,12 @@ function batch(paste=false,wholePage=true,fixed=null){
         // Reject an invalid refresh selection before changing any component.
         if(!fixed&&!paste)for(const target of targets)style(target);
         if(!targets.length)throw Error(wholePage?"本页没有可操作的玻璃组件。":"请先选择要套用样式的形状或组件。");
+        const pasted=paste?{...clipboard.data,link:!wholePage&&p.doc===clipboard.doc?clipboard.link:""}:null;
         const cfg=await config(), results=new Map();
         for(const target of targets){
             try{
                 const live=resolveLive(target,false);
-                const group=await renderOne(live,fixed??(paste?clipboard:style(live)),cfg,{single:false,focus:false});
+                const group=await renderOne(live,fixed??pasted??style(live),cfg,{single:false,focus:false});
                 results.set(target.id,group);
             }catch(e){
                 throw Error("已完成 "+results.size+"/"+targets.length+" 个组件。"+e.message+" 已暂停后续上层更新。");
@@ -723,7 +1006,7 @@ async function autoTick(){
                 await renderOne(live,style(live),cfg,{single:false,focus:false,watcher:generation});
             }catch(e){
                 state.failed=now;
-                if(autoTimer===generation)report("已保留旧材质。"+e.message+" 请手动刷新本页。");
+                if(autoTimer===generation)report("已保留旧材质。"+e.message+" 请点击“刷新当前页”。");
             }
         });
         return;
@@ -737,7 +1020,7 @@ function toggleAuto(){
     }
     watch(page());observed.clear();
     autoTimer=root.setInterval(()=>autoTick().catch(e=>{root.clearInterval(autoTimer);autoTimer=null;report(e)}),600);
-    report("已开启当前编辑页静态玻璃的停稳刷新。替换同尺寸图片、改母版后请使用刷新本页。");
+    report("已开启当前编辑页静态玻璃的停稳刷新。替换同尺寸图片、改母版后请点击“刷新当前页”。");
     return autoTick();
 }
 function readable(){
@@ -760,28 +1043,116 @@ function readable(){
     }
     return applyMeta({...meta,options:opts,mode:meta.mode||"static"});
 }
-function native(kind){
+// Office/WPS animation constants. A single sequence entry targets the parent
+// group, including when the user picked one of its editable children.
+const FX={fade:10,zoom:48,breath:59,ascend:39,wipe:22,expand:50};
+function scaleOf(effect){
+    const scales=list(effect.Behaviors).filter(b=>Number(b.Type)===3);
+    if(scales.length!==1||!scales[0].ScaleEffect)throw Error("无法确认轻呼吸的缩放行为。");
+    return scales[0].ScaleEffect;
+}
+// A baked pair is an animation target only. Never treat it as a source
+// component for refresh, style operations, removal, or automatic repaint.
+function pairedAnimationTarget(p,selected){
+    if(Number(selected.Type)!==6||!/^LIULI Pair(?: [0-9]+)?$/.test(String(selected.Name)))return null;
+    const group=byId(p.slide,selected.Id);
+    if(!group||Number(group.Type)!==6)throw Error("请选中顶层双卡组合。");
+    const z=Number(group.ZOrderPosition), members=list(group.GroupItems);
+    if(p.slide.Shapes.Item(z).Id!==group.Id||members.map(sh=>Number(sh.Type)).join(",")!=="13,17,17"||
+       [group,...members].some(sh=>glassTagKeys(sh).some(key=>tag(sh,key))))
+        throw Error("双卡组合的成员或标记异常，未添加动画。");
+    return {id:group.Id,target:group,group,z};
+}
+function animationTargets(cascade){
+    const p=page(),selected=selectedShapes(p), unique=new Map();
+    if(!cascade&&selected.length!==1)throw Error("请选中一组玻璃，或多选后使用错峰浮入。");
+    for(const item of selected){
+        const c=pairedAnimationTarget(p,item)||context(p,item);
+        // Preserve compatibility with old ungrouped material/text pairs.
+        if(!cascade&&c.legacy)return {...p,shapes:[c.legacy,c.sh]};
+        if(!c.group)throw Error("请先应用玻璃材质，再选择完整组件。");
+        unique.set(c.id,c);
+    }
+    const groups=[...unique.values()];
+    if(cascade&&groups.length<2)throw Error("错峰浮入需要选择至少两个完整玻璃组。");
+    groups.sort((a,b)=>a.target.Left-b.target.Left||a.target.Top-b.target.Top||a.z-b.z);
+    return {...p,shapes:groups.map(c=>c.group)};
+}
+function native(kind,cascade=false){
     if(busy)throw Error("正在渲染，请稍候。");
-    const c=selection();
-    if(!c.group&&!c.legacy)throw Error("请先应用玻璃材质。");
-    const seq=c.slide.TimeLine.MainSequence, effects=[];
+    const c=animationTargets(cascade),seq=c.slide.TimeLine.MainSequence;
+    const before=Number(seq.Count);
+    if(!Number.isInteger(before)||before<0||typeof seq.Item!=="function"||typeof seq.AddEffect!=="function")
+        throw Error("当前版本无法核对动画序列。请在动画窗格手动添加。");
+    const previous=before?seq.Item(before):null;
+    // Some older automation bridges omit Index. Never assume that the
+    // sequence's last item is disposable if its old tail has moved.
+    function tailIntact(){
+        if(!previous)return true;
+        if(previous.Index!=null)return Number(previous.Index)===before;
+        return seq.Item(before)===previous;
+    }
+    const plan=c.shapes.map((shape,i)=>({shape,index:before+i+1,trigger:i?2:1,
+        delay:cascade?Math.min(1.2,.12*i):0}));
+    const near=(x,y)=>x!=null&&Math.abs(Number(x)-y)<.005;
+    function checkTarget(fx,row){
+        if(!fx||fx.Shape.Id!==row.shape.Id||Number(fx.EffectType)!==kind||
+           (fx.Index!=null&&Number(fx.Index)!==row.index))
+            throw Error("宿主返回的动画对象或类型不匹配。");
+        if(Number(fx.Timing.TriggerType)!==row.trigger)throw Error("宿主未保留指定的触发方式。");
+    }
+    function checkTiming(fx,row){
+        checkTarget(fx,row);
+        const timing=fx.Timing;
+        if(!near(timing.Duration,options.duration)||!near(timing.TriggerDelayTime,row.delay))
+            throw Error("宿主未保留指定的触发方式或时间。");
+        if(kind===FX.wipe&&Number(fx.EffectParameters.Direction)!==2)
+            throw Error("宿主未保留向右展开的方向。");
+        if(kind===FX.breath){
+            const scale=scaleOf(fx);
+            if(![-1,1].includes(Number(timing.AutoReverse))||!near(scale.FromX,100)||!near(scale.FromY,100)||
+               !near(scale.ToX,104)||!near(scale.ToY,104))
+                throw Error("宿主未保留 104% 的可逆缩放。");
+        }
+    }
+    let attempted=0;
     startUndo(c);
     try{
-        for(const sh of c.group?[c.group]:[c.legacy,c.sh]){
-            const effect=seq.AddEffect(sh,kind,0,effects.length?2:1,-1);
-            effects.push(effect);
-            effect.Timing.Duration=options.duration;
-            if(kind===59){
-                effect.Timing.AutoReverse=-1;
-                for(const b of list(effect.Behaviors)){
-                    if(Number(b.Type)===3){
-                        b.ScaleEffect.FromX=100;b.ScaleEffect.FromY=100;
-                        b.ScaleEffect.ToX=106;b.ScaleEffect.ToY=106;
-                    }
-                }
+        for(const row of plan){
+            attempted++;
+            const added=seq.AddEffect(row.shape,kind,0,row.trigger,-1);
+            if(Number(seq.Count)!==row.index||added===previous)throw Error("无法确认动画是否已追加。");
+            checkTarget(added,row);
+            // Write only to the appended entry, never to a stale return value.
+            const fx=seq.Item(row.index);
+            if(fx===previous)throw Error("动画顺序与预期不符。");
+            checkTarget(fx,row);
+            if(kind===FX.wipe)fx.EffectParameters.Direction=2;
+            if(kind===FX.breath){
+                const scale=scaleOf(fx);
+                scale.FromX=100;scale.FromY=100;scale.ToX=104;scale.ToY=104;
+                fx.Timing.AutoReverse=-1;
             }
+            fx.Timing.Duration=options.duration;
+            fx.Timing.TriggerDelayTime=row.delay;
+            checkTiming(seq.Item(row.index),row);
         }
-    }catch(e){for(const fx of effects.reverse())best(()=>fx.Delete());throw e}
+        // Some hosts recalculate timing after appending a subsequent effect.
+        if(plan.length>1)for(const row of plan)checkTiming(seq.Item(row.index),row);
+    }catch(e){
+        try{
+            // AddEffect can throw after it appended an entry. Inspect the new
+            // tail rather than relying on the list of returned JS references.
+            let n=Number(seq.Count);
+            if(!Number.isInteger(n)||n<before||n>before+attempted||
+               !tailIntact())throw Error();
+            while(n>before){
+                seq.Item(n).Delete();
+                if(Number(seq.Count)!==--n)throw Error();
+            }
+        }catch(_){throw Error("无法安全撤回本次动画，请立即撤销并检查动画窗格。")}
+        throw Error("未应用本次动画。"+e.message+(kind===FX.fade?"请检查动画窗格。":"可尝试“淡入”。"));
+    }
 }
 function run(fn){try{return Promise.resolve(fn()).catch(report)}catch(e){report(e)}}
 root.LGClear=()=>run(()=>apply("clear",false));
@@ -817,19 +1188,27 @@ root.LGStudio=()=>run(()=>{
     return applyMeta({...opticalStyle(selection()),mode:"editor"});
 });
 root.LGCancelStudio=()=>run(cancelStudio);
+root.LGPair=()=>run(pair);
 root.LGFusion=()=>run(()=>applyMeta({...opticalStyle(selection()),mode:"fusion"}));
 root.LGReadable=()=>run(readable);
 root.LGRefresh=()=>run(()=>selectedShapes(page()).length>1
     ?batch(false,false):applyMeta(style(selection())));
 root.LGRefreshPage=()=>run(()=>batch());
 root.LGAutoRefresh=()=>run(toggleAuto);
-root.LGCopyStyle=()=>run(()=>{clipboard=style(selection());report("已复制 "+clipboard.preset+" 样式。")});
+root.LGCopyStyle=()=>run(copyStyle);
+root.LGLinkStyle=()=>run(()=>linkStyle());
+root.LGSyncStyle=()=>run(syncStyle);
+root.LGUnlinkStyle=()=>run(()=>linkStyle(true));
 root.LGPasteStyle=()=>run(()=>batch(true,false));
 root.LGStylePage=()=>run(()=>batch(true,true));
 root.LGRemove=()=>run(()=>lock(removeGlass));
-root.LGFade=()=>run(()=>native(10));
-root.LGZoom=()=>run(()=>native(48));
-root.LGShimmer=()=>run(()=>native(59));
+root.LGFade=()=>run(()=>native(FX.fade));
+root.LGZoom=()=>run(()=>native(FX.zoom));
+root.LGShimmer=()=>run(()=>native(FX.breath));
+root.LGAscend=()=>run(()=>native(FX.ascend));
+root.LGWipe=()=>run(()=>native(FX.wipe));
+root.LGExpand=()=>run(()=>native(FX.expand));
+root.LGCascade=()=>run(()=>native(FX.ascend,true));
 root.LGSettings=()=>run(()=>{
     const c=selection();
     const cfg=root.prompt("输入 JSON 参数；radius/blur/tint 为 null 时采用预设。\nstrength 0–2；radius 0–0.5；blur 0–24；tint 0–0.65；duration 0.1–10；loop 1–4",JSON.stringify(options));
