@@ -3,7 +3,7 @@
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃材质">
       <button id="lgCrystal" label="水晶玻璃" size="large" onAction="LGCrystal"/>
-      <button id="lgStudio" label="材质编辑器" size="large" onAction="LGStudio" screentip="本机浏览器预览，确认后应用静态材质。若未自动打开，再点一次可复制地址"/>
+      <button id="lgStudio" label="材质编辑器" size="large" onAction="LGStudio" screentip="在本机浏览器预览静态材质或分合动图，确认后应用。若未自动打开，再点一次可复制地址"/>
       <button id="lgCancelStudio" label="取消编辑" onAction="LGCancelStudio"/>
       <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按文字颜色调整衬底，再点一次关闭。旧版材质会切换成水晶。"/>
       <menu id="lgPresets" label="琉璃材质库" size="large">

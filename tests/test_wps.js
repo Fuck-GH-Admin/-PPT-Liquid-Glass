@@ -192,7 +192,8 @@ async function styles(){
     for(const src of [sh,a,b])assert.equal(value(src,"PRESET"),"crystal");
     g.Select();await LGReadable();assert.equal(opts(sh).readable,1);
     await LGReadable();assert.equal(opts(sh).readable,0);
-    sh.TextFrame.TextRange.Characters=()=>({Font:{Color:{RGB:0xffffff}}});
+    sh.TextFrame.TextRange.Text="  白色标题";
+    sh.TextFrame.TextRange.Characters=i=>({Font:{Color:{RGB:i===3?0xffffff:0}}});
     await LGReadable();assert.equal(opts(sh).readable,2);
     sh.TextFrame.TextRange.Text="";
     await LGReadable();assert.equal(opts(sh).readable,0);

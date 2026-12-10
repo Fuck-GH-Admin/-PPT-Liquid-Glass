@@ -746,7 +746,8 @@ function readable(){
     else{
         const text=maybe(()=>c.sh.TextFrame.TextRange);
         if(!text||!String(text.Text||"").trim())throw Error("请选中带文字的形状或玻璃组件。");
-        const rgb=Number(maybe(()=>text.Characters(1,1).Font.Color.RGB,maybe(()=>text.Font.Color.RGB,-1)));
+        const first=String(text.Text).search(/\S/)+1;
+        const rgb=Number(maybe(()=>text.Characters(first,1).Font.Color.RGB,maybe(()=>text.Font.Color.RGB,-1)));
         if(rgb<0||!Number.isFinite(rgb)){
             const value=root.prompt("首字颜色不可用。输入 1 为深色字加浅衬，2 为浅色字加深衬。","1");
             if(value===null)return;
