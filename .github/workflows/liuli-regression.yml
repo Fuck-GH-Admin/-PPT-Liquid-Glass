@@ -8,6 +8,8 @@ on:
       - 'office/**'
       - 'wps/**'
       - 'tests/*.py'
+      - 'tools/audit_groups.py'
+      - 'demo/v04/**'
       - 'tests/*.js'
       - 'install.ps1'
       - 'requirements.txt'

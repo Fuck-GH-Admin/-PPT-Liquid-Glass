@@ -615,7 +615,9 @@ async function lock(fn){
     try{return await fn()}finally{busy=false}
 }
 function apply(preset,flow,materialOptions={}){
-    return applyMeta({preset,options:materialOptions,mode:flow?"flow":"static"});
+    const settings={preset,options:materialOptions,mode:flow?"flow":"static"};
+    if(maybe(()=>selectedShapes(page()).length,0)>1)return batch(false,false,settings);
+    return applyMeta(settings);
 }
 function applyMeta(meta){
     return lock(async()=>{
@@ -630,17 +632,24 @@ function applyMeta(meta){
 function pageTargets(p){
     return list(p.slide.Shapes).filter(s=>role(s)==="GROUP"||(!role(s)&&tag(s,MODE)));
 }
-function batch(paste=false,wholePage=true){
+function batch(paste=false,wholePage=true,fixed=null){
     return lock(async()=>{
         if(paste&&!clipboard)throw Error("请先选中一块玻璃并复制样式。");
         const p=page(), chosen=maybe(()=>selectedShapes(p),[]);
-        const targets=(wholePage?pageTargets(p):chosen).map(sh=>context(p,sh)).sort((a,b)=>a.z-b.z);
+        const unique=new Map();
+        for(const sh of wholePage?pageTargets(p):chosen){
+            const target=context(p,sh);
+            unique.set(target.id,target);
+        }
+        const targets=[...unique.values()].sort((a,b)=>a.z-b.z);
+        // Reject an invalid refresh selection before changing any component.
+        if(!fixed&&!paste)for(const target of targets)style(target);
         if(!targets.length)throw Error(wholePage?"本页没有可操作的玻璃组件。":"请先选择要套用样式的形状或组件。");
         const cfg=await config(), results=new Map();
         for(const target of targets){
             try{
                 const live=resolveLive(target,false);
-                const group=await renderOne(live,paste?clipboard:style(live),cfg,{single:false,focus:false});
+                const group=await renderOne(live,fixed??(paste?clipboard:style(live)),cfg,{single:false,focus:false});
                 results.set(target.id,group);
             }catch(e){
                 throw Error("已完成 "+results.size+"/"+targets.length+" 个组件。"+e.message+" 已暂停后续上层更新。");
@@ -809,7 +818,8 @@ root.LGStudio=()=>run(()=>{
 root.LGCancelStudio=()=>run(cancelStudio);
 root.LGFusion=()=>run(()=>applyMeta({...opticalStyle(selection()),mode:"fusion"}));
 root.LGReadable=()=>run(readable);
-root.LGRefresh=()=>run(()=>applyMeta(style(selection())));
+root.LGRefresh=()=>run(()=>selectedShapes(page()).length>1
+    ?batch(false,false):applyMeta(style(selection())));
 root.LGRefreshPage=()=>run(()=>batch());
 root.LGAutoRefresh=()=>run(toggleAuto);
 root.LGCopyStyle=()=>run(()=>{clipboard=style(selection());report("已复制 "+clipboard.preset+" 样式。")});

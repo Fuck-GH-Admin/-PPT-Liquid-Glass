@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "styles": [
+    {
+      "name": "银蓝标题",
+      "preset": "crystal",
+      "options": {
+        "color": "#8bcbff", "color2": "#e8f5ff", "density": 0.45,
+        "thickness": 1.1, "roughness": 0.08, "radius": 0.24,
+        "bevel": 0.22, "reflection": 0.95, "profile": 0.35, "light": 232
+      }
+    },
+    {
+      "name": "照片旁注",
+      "preset": "thin",
+      "options": {
+        "radius": 0.21, "reflection": 0.64, "dispersion": 0.002,
+        "roughness": 0.12, "rimpx": 8, "light": 232, "profile": 0.3
+      }
+    },
+    {
+      "name": "数据卡白字深衬",
+      "preset": "smoke",
+      "options": {
+        "readable": 2, "roughness": 0.42, "reflection": 0.76,
+        "color": "#517cb2", "color2": "#99bcdd", "density": 0.72,
+        "radius": 0.22, "light": 232, "profile": 0.2
+      }
+    },
+    {
+      "name": "银蓝分合",
+      "preset": "aquamarine",
+      "mode": "fusion",
+      "options": {
+        "color": "#84cbff", "color2": "#d0eeff", "density": 0.48,
+        "profile": 0.4, "light": 232, "bevel": 0.31, "reflection": 1.15,
+        "period": 2.5, "rest": 0.12, "apart": 0.08, "gap": 0.16, "bridge": 0.36
+      }
+    }
+  ]
+}

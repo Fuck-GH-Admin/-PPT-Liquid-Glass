@@ -148,6 +148,33 @@ async function failures(){
     await assert.rejects(()=>apply("clear",false),/改变/);
     assert.equal(mat.file,asset);clean(m);
 }
+async function multiPreset(){
+    const m=mock(),{s,sh}=m;
+    const b=s.add(17,310,100,220,300);
+    b.Select();sh.Select(0);
+    await LGQuickJade();
+    assert.deepEqual(m.alerts,[]);
+    assert.deepEqual(m.calls.map(d=>d.rect[0]),[250,775]);
+    assert.equal(s.Shapes.Count,3);
+    const g=s.Shapes.Item(2),h=s.Shapes.Item(3);
+    const aMat=checkGroup(g,sh), bMat=checkGroup(h,b);
+    assert.notEqual(value(g,"INSTANCE"),value(h,"INSTANCE"));
+    assert.equal(value(sh,"PRESET"),"jade");
+    assert.equal(value(b,"PRESET"),"jade");
+    assert.deepEqual(m.selected,[g,h]);
+    h.Select();g.Select(0);
+    await LGRefresh();
+    assert.deepEqual(m.snapshots[3],[13,"asset 3"]);
+    assert.equal(checkGroup(g,sh),aMat);assert.equal(checkGroup(h,b),bMat);
+    // Two selected members still represent one glass component.
+    sh.Select();aMat.Select(0);
+    await LGQuickAmber();assert.equal(m.calls.length,5);
+    assert.equal(value(sh,"PRESET"),"amber");assert.equal(value(b,"PRESET"),"jade");
+    const other=s.add(17,360,190,220,100);
+    g.Select();other.Select(0);
+    await LGRefresh();assert.equal(m.calls.length,5);
+    assert.equal(m.alerts.length,1);clean(m);
+}
 async function styles(){
     const m=mock(),{s,sh}=m;
     const g=await apply("amber",false,props);
@@ -291,7 +318,7 @@ async function automatic(){
         assert.throws(()=>serializeMaterial(invalid));
     }
     assert.throws(()=>readMaterial("__proto__=1"));
-    for(const test of [staticLifecycle,animation,legacy,damage,failures,styles,studio,studioFusion,automatic]){
+    for(const test of [staticLifecycle,animation,legacy,damage,failures,multiPreset,styles,studio,studioFusion,automatic]){
         await test();console.log("WPS mock passed - "+test.name);
     }
 })().catch(e=>{console.error(e);process.exitCode=1});
