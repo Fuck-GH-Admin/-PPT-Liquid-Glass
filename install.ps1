@@ -9,9 +9,10 @@ New-Item -ItemType Directory -Path (Join-Path $root "src") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root "office") -Force | Out-Null
 Copy-Item (Join-Path $source "src\glass.py") (Join-Path $root "src\glass.py") -Force
 Copy-Item (Join-Path $source "src\materials.py") (Join-Path $root "src\materials.py") -Force
-foreach ($name in @("animation.py", "morph_bake.py", "studio.py", "studio.html")) {
+foreach ($name in @("pose.py", "pair.py", "animation.py", "morph_bake.py", "studio.py", "studio.html")) {
     Copy-Item (Join-Path $source "src\$name") (Join-Path $root "src\$name") -Force
 }
+Copy-Item (Join-Path $source "demo\v04\styles.json") (Join-Path $root "src\styles.json") -Force
 Copy-Item (Join-Path $source "office\*") (Join-Path $root "office") -Force
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (!(Test-Path $python)) {

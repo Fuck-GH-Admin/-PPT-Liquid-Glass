@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+from pose import Pose
 from animation import host_parser, host_options
 from materials import PRESETS, RANGES, Surface, material, slide_mask
 
@@ -70,6 +71,18 @@ def validate_library(obj):
     return {"version":1,"styles":[dict(name=n,**v) for n,v in clean.items()]}
 
 
+def bundled_styles():
+    # Repository checkout and installed PPAM share the exact same JSON.
+    path=PAGE.with_name("styles.json")
+    if not path.is_file():
+        path=PAGE.parents[1]/"demo"/"v04"/"styles.json"
+    try:
+        return validate_library(json.loads(path.read_text(encoding="utf-8")))["styles"]
+    except (OSError,ValueError):
+        # A partial upgrade should still allow manual editing.
+        return []
+
+
 def saved_library():
     if not LIBRARY.is_file():
         return {"version":1,"styles":[]}
@@ -109,7 +122,7 @@ def thumbnails():
 
 class Editor:
     """One bounded, in-memory document snapshot. No arbitrary file paths via HTTP."""
-    def __init__(self,bg,rect,preset,options,mask=None,*,wps_export=False,initial_mode="static",loop=2):
+    def __init__(self,bg,rect,preset,options,mask=None,*,wps_export=False,initial_mode="static",loop=2,rotation=0):
         if (len(rect)!=4 or any(type(k)!=int for k in rect) or
                 bg.width*bg.height>4_000_000):
             raise ValueError("无效的预览区域")
@@ -119,6 +132,9 @@ class Editor:
         self.initial=validate_style({"preset":preset,"options":options})
         if initial_mode not in ("static","fusion") or type(loop) not in (int,float) or not 1<=loop<=4:
             raise ValueError("无效的动效参数")
+        self.rotation=Pose(rect,bg.size,rotation).degrees
+        if self.rotation and initial_mode!="static":
+            raise ValueError("旋转组仅支持静态玻璃")
         self.loop=loop
         self.initial["mode"]=initial_mode
         self.bg=bg.convert("RGB")
@@ -154,8 +170,8 @@ class Editor:
         except (ValueError, OSError):
             library={"version":1,"styles":[]}
             notice="本地样式库无法读取，请先检查 styles-v1.json。"
-        return {"initial":self.initial,"loop":self.loop,"presets":{k:asdict(v) for k,v in PRESETS.items()},
-                "ranges":RANGES,"library":library,"thumbs":thumbnails(),
+        return {"initial":self.initial,"rotation":self.rotation,"loop":self.loop,"presets":{k:asdict(v) for k,v in PRESETS.items()},
+                "ranges":RANGES,"library":library,"thumbs":thumbnails(),"quick":bundled_styles(),
                 "masked":self.mask is not None,"size":self.rect[2:],"notice":notice}
 
     def image(self,style,preview=False):
@@ -164,9 +180,13 @@ class Editor:
         bg,rect,alpha,scale=self.view if preview else (self.bg,self.rect,self.mask,1.)
         if opts.get("rimpx",0)>0:
             opts["rimpx"]*=scale
-        frame=Surface(bg,rect,material(s["preset"],opts),alpha).frame()
+        surface=Surface(bg,rect,material(s["preset"],opts),alpha,rotation=self.rotation)
+        frame=surface.frame()
         if not preview:
             return frame
+        if self.rotation:
+            before,after=surface.pose.composite(bg,frame)
+            return {"asset":encode(after),"before":encode(before),"scale":scale}
         x,y,w,h=rect
         pad=max(8,round(.16*min(w,h)))
         x0,y0=max(0,x-pad),max(0,y-pad)
@@ -228,6 +248,8 @@ class Editor:
                 if mode not in ("static","fusion"):
                     raise ValueError("无效的预览模式")
                 if mode=="fusion":
+                    if self.rotation:
+                        raise ValueError("旋转组仅支持静态玻璃，请先将组旋转恢复为 0°")
                     s["options"].setdefault("period",self.loop)
                     s=validate_style(s)
                 if op=="preview":
@@ -311,6 +333,7 @@ def main():
     parser=host_parser(__doc__)
     parser.add_argument("--no-browser",action="store_true",help="Print the local URL without launching a browser")
     parser.add_argument("--initial-mode",choices=["static","fusion"],default="static")
+    parser.add_argument("--rotation",type=float,default=0)
     parser.add_argument("--loop",type=float,default=2)
     args=parser.parse_args()
     if args.output.exists() or Path(str(args.output)+".txt").exists():
@@ -321,8 +344,17 @@ def main():
     if args.mask:
         with Image.open(args.mask) as src:
             alpha=src.copy()
-    editor=Editor(bg,args.rect,args.preset,host_options(args),alpha,initial_mode=args.initial_mode,loop=args.loop)
-    print(editor.start(launch=not args.no_browser),flush=True)
+    editor=Editor(bg,args.rect,args.preset,host_options(args),alpha,initial_mode=args.initial_mode,loop=args.loop,rotation=args.rotation)
+    # PowerPoint waits synchronously. If no browser can open under Windows,
+    # exit instead of leaving the host waiting for the full 15 minutes.
+    synchronous=os.name=="nt" and not args.no_browser
+    print(editor.start(launch=not (args.no_browser or synchronous)),flush=True)
+    if synchronous:
+        try:
+            os.startfile(editor.url)
+        except OSError:
+            editor.finish()
+            parser.error("Unable to launch the default browser")
     editor.done.wait()
     if editor.result:
         s=editor.result

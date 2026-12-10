@@ -105,6 +105,36 @@ def run(browser,folder):
     page.wait_for_selector('#finish:not([hidden])')
     assert anim.result==dict(preset='jade',mode='fusion',options={'period':1.5,'gap':.25},status='applied')
     print("Chromium passed: split controls, 18 frames, seek, play and hand off for embedding")
+    turn=studio.Editor(bg,(370,200,540,300),"crystal",{},rotation=31)
+    page.goto(turn.start(launch=False))
+    page.wait_for_selector('#apply:enabled')
+    assert page.locator('#mode').is_disabled()
+    assert page.locator('#quick button').count()==3
+    assert '31°' in page.locator('#rotationNote').inner_text()
+    page.locator('#quick button').nth(2).click()
+    page.wait_for_selector('#apply:enabled')
+    assert page.input_value('#readable')=='2'
+    after=page.get_attribute('#art','src')
+    page.click('#undo')
+    page.wait_for_selector('#apply:enabled')
+    assert page.input_value('#readable')=='0'
+    page.keyboard.press('Control+Shift+z')
+    page.wait_for_selector('#apply:enabled')
+    assert after==page.get_attribute('#art','src')
+    page.keyboard.press('Control+Enter')
+    page.wait_for_selector('#finish:not([hidden])')
+    assert turn.result['options']['readable']==2
+    more=studio.Editor(bg,(370,200,540,300),"jade",{})
+    page.goto(more.start(launch=False))
+    page.wait_for_selector('#apply:enabled')
+    assert page.locator('#quick button').count()==4
+    page.locator('#quick button').last.click()
+    page.wait_for_selector('#apply:enabled')
+    assert page.is_visible('#transport')
+    page.keyboard.press('Escape')
+    page.wait_for_selector('#finish:not([hidden])')
+    assert more.done.is_set() and more.result is None
+    print('Chromium passed: rotated preview, shortcuts, bundled styles, undo and redo')
     assert not errors,errors
     print("Chromium passed: thumbnails, compare, superseded preview, numeric edit, backing, save, JSON round trip, load, exact PNG apply, cancel")
 

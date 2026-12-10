@@ -3,10 +3,11 @@ import argparse, base64, binascii, io, json, secrets, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-import time
+import os, shutil, subprocess, time
 from collections import OrderedDict
 from hashlib import sha256
 from PIL import Image
+from pose import angle
 from animation import render_fusion
 from studio import Editor, LIFETIME
 from glass import render, PRESETS
@@ -65,8 +66,11 @@ class RenderState:
 def render_request(data,state=None):
     if isinstance(data,dict) and data.get("mode") in ("poll","cancel") and state is not None:
         return state.poll(data)
-    if not isinstance(data,dict) or data.get("mode") not in ("static","flow","editor","fusion"):
+    if not isinstance(data,dict) or data.get("mode") not in ("static","flow","editor","fusion","pair"):
         raise ValueError("Invalid mode.")
+    rotation=data.get("rotation",0)
+    if angle(rotation) and data["mode"] not in ("static","editor"):
+        raise ValueError("Only static groups support rotation")
     rect=data.get("rect")
     if not isinstance(rect,list) or len(rect)!=4 or any(type(x)!=int for x in rect):
         raise ValueError("Invalid rectangle.")
@@ -88,7 +92,7 @@ def render_request(data,state=None):
         if len(raw)+len(mask)>16*1024*1024:raise ValueError("Combined images too large.")
     opt=data.get("options",{})
     if not isinstance(opt,dict):raise ValueError("Invalid options.")
-    if data["mode"] in ("editor","fusion") and not optical:
+    if data["mode"] in ("editor","fusion","pair") and not optical:
         raise ValueError("This mode needs a LIULI material.")
     if data["mode"]=="editor":
         if state is None:raise ValueError("Editor needs a running bridge")
@@ -96,24 +100,24 @@ def render_request(data,state=None):
             mask_image=Image.open(io.BytesIO(mask)) if mask else None
             try:
                 session=Editor(image,rect,preset,opt,mask_image,wps_export=True,
-                               initial_mode=data.get("initialMode","static"),loop=data.get("loop",2))
+                               initial_mode=data.get("initialMode","static"),loop=data.get("loop",2),rotation=rotation)
             finally:
                 if mask_image:mask_image.close()
         if state.editor:state.editor.finish()
         state.editor=session
-        return {"editor":session.id,"url":session.start(launch=state.launch)}
+        return {"editor":session.id,"url":session.start(launch=state.launch),"rotation":rotation}
     key=None
     if optical and data["mode"]=="static" and state is not None:
         with Image.open(io.BytesIO(raw)) as image:
-            key=(preset,tuple(rect),image.size,sha256(mask or b"").digest(),
+            key=(preset,tuple(rect),angle(rotation),image.size,sha256(mask or b"").digest(),
                  sha256(json.dumps(opt,sort_keys=True).encode()).digest())
         hit=state.lookup(key,raw)
-        if hit:return hit
+        if hit:return dict(hit,rotation=rotation)
     if not optical:
         for k in opt:
             if k not in ("strength","radius","blur","tint","frames","fps"):raise ValueError("Unknown option.")
             if type(opt[k]) not in (int,float):raise ValueError("Invalid numeric option.")
-    suffix=".gif" if data["mode"] in ("flow","fusion") else ".png"
+    suffix=".gif" if data["mode"] in ("flow","fusion","pair") else ".png"
     bounds=None
     with tempfile.TemporaryDirectory(prefix="liquidglass-") as d:
         bg=Path(d)/"background.png";out=Path(d)/("glass"+suffix)
@@ -123,13 +127,20 @@ def render_request(data,state=None):
             maskfile=None
             if mask is not None:
                 maskfile=Path(d)/"mask.png";maskfile.write_bytes(mask)
-            if data["mode"]=="fusion":
+            if data["mode"]=="pair":
+                from pair import render_pair
+                second=data.get("second")
+                if mask is not None or not isinstance(second,list) or len(second)!=4 or any(type(x)!=int for x in second):
+                    raise ValueError("Expected a second text rectangle")
+                render_pair(bg,out,rect,second,preset,args)
+            elif data["mode"]=="fusion":
                 render_fusion(bg,out,rect,preset,args,maskfile,frames,fps,
                               wps_export=True,keys=data.get("keys"),fit_period=True)
             else:
-                bounds=render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True)
-        else:render(bg,out,rect,preset=preset,**opt)
+                bounds=render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True,rotation=rotation)
+        else:render(bg,out,rect,preset=preset,rotation=rotation,**opt)
         result={"asset":base64.b64encode(out.read_bytes()).decode("ascii"),"suffix":suffix}
+        if data["mode"]=="static":result.update(rotation=rotation)
         if bounds:
             result.update(bounds=list(bounds),cached=False)
             if key is not None:state.remember(key,raw,result)
@@ -181,28 +192,106 @@ def handler(token,state=None):
                 self.response(400,{"error":str(e)[:200]})
     return Handler
 
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--port",type=int,default=38961)
-    p.add_argument("--config",type=Path,default=ROOT/"wps"/"liquidglass-local.js")
-    a=p.parse_args()
+PROFILE=Path.home()/".liuli"/"wps-launch.json"
+
+
+def wps_settings(project,config=None):
+    """Remember only the user's two local directories, never a running session."""
+    if project=="":
+        if not PROFILE.is_file():
+            raise ValueError("首次启动请加上已配置好的 WPS 脚手架目录，例如 --wps ~/liquid-glass-wpp")
+        previous=json.loads(PROFILE.read_text(encoding="utf-8"))
+        project=previous["project"]
+        if config is None:
+            config=Path(previous["config"])
+    root=Path(project).expanduser().resolve()
+    if not (root/"package.json").is_file():
+        raise ValueError("请指定已有 WPS JS 项目的根目录，目录中应当有 package.json")
+    file=config.expanduser().absolute() if config else root/"liquidglass-local.js"
+    executable=shutil.which("wpsjs")
+    if executable is None:
+        raise ValueError("未找到 wpsjs。请安装 WPS JS 开发工具，或继续使用 --config 单独启动渲染服务。")
+    return root,file,executable
+
+
+def remember_project(root,config):
+    data=json.dumps({"project":str(root),"config":str(config)},ensure_ascii=False,indent=2)
+    PROFILE.parent.mkdir(exist_ok=True,parents=True)
+    with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=PROFILE.parent,delete=False) as f:
+        tmp=Path(f.name)
+        f.write(data)
+    try:
+        os.replace(tmp,PROFILE)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def serve(port,config,project=None,executable=None):
     token=secrets.token_hex(32)
     state=RenderState()
-    server=HTTPServer(("127.0.0.1",a.port),handler(token,state))
-    # Config is local, ephemeral and excluded from version control.
-    a.config.parent.mkdir(parents=True,exist_ok=True)
-    # Refuse to replace an unrelated existing file. A hard-killed old service may leave a stale config.
-    import os
-    fd=os.open(a.config,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-    with os.fdopen(fd,"w",encoding="utf8") as f:
-        f.write("window.LG_CONFIG = "+json.dumps({"url":f"http://127.0.0.1:{a.port}/render","token":token})+";\n")
-    try:a.config.chmod(0o600)
-    except OSError:pass
-    print(f"WPS renderer: http://127.0.0.1:{a.port}; configuration: {a.config}",flush=True)
-    try:server.serve_forever()
-    except KeyboardInterrupt:pass
+    child=None
+    created=False
+    server=HTTPServer(("127.0.0.1",port),handler(token,state))
+    url=f"http://127.0.0.1:{server.server_port}/render"
+    setup=("window.LG_CONFIG = "+json.dumps({"url":url,"token":token})+";\n").encode()
+    try:
+        config.parent.mkdir(parents=True,exist_ok=True)
+        fd=os.open(config,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"wb") as stream:
+            created=True
+            stream.write(setup)
+        print(f"WPS renderer: {url} | {config}",flush=True)
+        if project is not None:
+            child=subprocess.Popen([executable,"debug"],cwd=project)
+            print("WPS 调试与渲染服务已启动。按 Ctrl+C 退出。",flush=True)
+        server.timeout=.3
+        saved=False
+        start=time.monotonic()
+        while True:
+            server.handle_request()
+            if child is not None:
+                code=child.poll()
+                if code is not None and code!=0:
+                    raise RuntimeError(f"wpsjs debug 退出，状态码 {code}")
+                if not saved and (code==0 or time.monotonic()-start>2):
+                    try:
+                        remember_project(project,config)
+                    except OSError:
+                        print("无法保存启动目录，下次仍需指定路径。",flush=True)
+                    saved=True
+                if code==0:
+                    child=None
+    except KeyboardInterrupt:
+        pass
     finally:
         state.close()
         server.server_close()
-        a.config.unlink(missing_ok=True)
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        if created and config.is_file() and config.read_bytes()==setup:
+            config.unlink(missing_ok=True)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--port",type=int,default=38961,help="Renderer port, 0 chooses an available port")
+    p.add_argument("--config",type=Path,help="Path to liquidglass-local.js in the WPS project")
+    p.add_argument("--wps",nargs="?",const="",metavar="PROJECT",help="Also start wpsjs debug. Omit PROJECT to reuse the previous location")
+    a=p.parse_args()
+    try:
+        if a.wps is not None:
+            root,file,executable=wps_settings(a.wps,a.config)
+            serve(a.port,file,root,executable)
+        else:
+            serve(a.port,a.config or ROOT/"wps"/"liquidglass-local.js")
+    except FileExistsError as exc:
+        p.error("已存在配置文件，未覆盖。请先确认旧服务是否仍在运行。"+str(exc))
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:
+        p.error(str(exc))
+
+
 if __name__=="__main__":main()

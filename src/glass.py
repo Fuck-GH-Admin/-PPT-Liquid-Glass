@@ -1,5 +1,6 @@
 """Snapshot-based refractive liquid glass renderer, no proprietary assets."""
 import argparse, math
+from pose import Pose
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageDraw, ImageFont
@@ -17,7 +18,7 @@ def sample(img, x, y):
     return (img[iy,ix]*(1-fx)+img[iy,ix+1]*fx)*(1-fy)+(img[iy+1,ix]*(1-fx)+img[iy+1,ix+1]*fx)*fy
 
 class Glass:
-    def __init__(self, background, rect, preset="clear", strength=1.0, radius=None, blur=None, tint=None):
+    def __init__(self, background, rect, preset="clear", strength=1.0, radius=None, blur=None, tint=None, *, rotation=0):
         self.img=background.convert("RGB")
         self.x,self.y,self.w,self.h=map(int,rect)
         W,H=self.img.size
@@ -25,6 +26,7 @@ class Glass:
             raise ValueError("Glass rectangle must lie inside the backdrop and be at least 8 pixels.")
         if self.w*self.h>4_000_000: raise ValueError("Glass rectangle too large.")
         if not 0<=strength<=2: raise ValueError("Strength must be 0..2.")
+        self.pose=Pose(rect,(W,H),rotation)
         self.p=PRESETS[preset].copy()
         for k,v,lo,hi in (("radius",radius,0,.5),("blur",blur,0,24),("tint",tint,0,.65)):
             if v is not None:
@@ -55,17 +57,17 @@ class Glass:
         theta=np.arctan(2.8*(1-t)**1.45)
         refracted=np.arcsin(np.sin(theta)/1.48)
         offset=(np.tan(theta-refracted))*self.rim*p["refraction"]*self.strength
-        angle=-2.23
+        angle=-2.23-self.pose.radians
         if animate:
             angle+=.55*math.sin(phase)
             wave=np.sin((self.xx/self.w*2.1+self.yy/self.h*.9)*2*math.pi-phase)
             offset*=1+.22*wave
         dx=-self.nx*offset; dy=-self.ny*offset
         bx=self.x+self.xx-.5+dx; by=self.y+self.yy-.5+dy
-        col=sample(self.bg,bx,by)
+        col=sample(self.bg,*self.pose.samples(bx,by))
         disp=p["dispersion"]*self.strength*np.exp(-d/max(2,self.rim*.28))
         for c,sign in ((0,-1),(2,1)):
-            col[...,c]=sample(self.bg,bx+sign*self.nx*disp,by+sign*self.ny*disp)[...,c]
+            col[...,c]=sample(self.bg,*self.pose.samples(bx+sign*self.nx*disp,by+sign*self.ny*disp))[...,c]
         tint=np.array([.84,.94,1] if self.preset=="blue" else [.97,.985,1],dtype=np.float32)
         col=col*(1-p["tint"])+tint*p["tint"]
         facing=self.nx*math.cos(angle)+self.ny*math.sin(angle)
@@ -92,15 +94,15 @@ def gif_frame(im):
     out=Image.fromarray(idx,"P"); out.putpalette(pal); out.info["transparency"]=255
     return out
 
-def render(background, output, rect, preset="clear", strength=1, radius=None, blur=None, tint=None, frames=24, fps=12):
+def render(background, output, rect, preset="clear", strength=1, radius=None, blur=None, tint=None, frames=24, fps=12, *, rotation=0):
     with Image.open(background) as bg:
-        g=Glass(bg,rect,preset,strength,radius,blur,tint)
+        g=Glass(bg,rect,preset,strength,radius,blur,tint,rotation=rotation)
     out=Path(output)
     if out.suffix.lower()==".gif":
         if not 8<=frames<=60 or not 4<=fps<=30: raise ValueError("Invalid animation size/rate")
         if g.w*g.h*frames>25_000_000: raise ValueError("GIF render too large; lower resolution or frames")
         images=[gif_frame(g.frame(2*math.pi*i/frames,True)) for i in range(frames)]
-        images[0].save(out,save_all=True,append_images=images[1:],duration=round(1000/fps/10)*10,loop=0,disposal=2,transparency=255,optimize=False)
+        images[0].save(out,save_all=True,append_images=images[1:],duration=[10*(round((i+1)*100/fps)-round(i*100/fps)) for i in range(frames)],loop=0,disposal=2,transparency=255,optimize=False)
     else:
         g.frame().save(out,format="PNG")
 
@@ -112,6 +114,7 @@ def main():
     p.add_argument("--strength",type=float,default=1);p.add_argument("--radius",type=float)
     p.add_argument("--blur",type=float);p.add_argument("--tint",type=float)
     p.add_argument("--frames",type=int,default=24);p.add_argument("--fps",type=int,default=12)
+    p.add_argument('--rotation',type=float,default=0)
     a=p.parse_args()
-    render(a.background,a.output,(a.x,a.y,a.width,a.height),a.preset,a.strength,a.radius,a.blur,a.tint,a.frames,a.fps)
+    render(a.background,a.output,(a.x,a.y,a.width,a.height),a.preset,a.strength,a.radius,a.blur,a.tint,a.frames,a.fps,rotation=a.rotation)
 if __name__=="__main__": main()

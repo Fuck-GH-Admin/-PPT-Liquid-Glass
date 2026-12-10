@@ -39,6 +39,12 @@ section,aside{min-width:0;background:white;border:1px solid var(--line);border-r
 #sample{position:relative;font-size:clamp(13px,1.8vw,25px);font-weight:600;letter-spacing:.04em;pointer-events:none}
 #spinner{background:#0a2240dd;color:white;font-size:12px;border-radius:6px;padding:4px 8px;position:absolute;left:12px;bottom:12px}
 #caption{margin:10px 0 22px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#quick{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+#quick button{font-size:13px;padding:6px 9px;background:#eef4ff;color:#204b9d;border-color:#d3dff7}
+#quick button:hover{background:#dce8ff}
+#rotationNote{display:block;color:#496381;margin:7px 0}
+.tools{flex-wrap:wrap}
+#caption{margin-bottom:13px}
 #choices{display:grid;gap:9px;grid-template-columns:repeat(6,1fr)}
 #choices button{padding:5px 5px 7px;display:grid;gap:5px;font-size:12px;white-space:normal}
 #choices img{display:block;width:100%;border-radius:4px}
@@ -73,7 +79,7 @@ select{padding:6px;flex:1}#styleName{flex:1}
 <main id="workspace">
 <section class="view">
 <div class="sectionHead"><h2>选区预览</h2>
-<div class="tools"><button id="before" aria-pressed="false">查看底图</button>
+<div class="tools"><button id="undo" title="Ctrl+Z" disabled>撤销</button><button id="redo" title="Ctrl+Shift+Z" disabled>重做</button><button id="before" aria-pressed="false">查看底图</button>
 <button id="type" aria-pressed="false">示例文字</button></div></div>
 <div class="stage" id="stage"><img id="art" alt="当前幻灯片底图与折射效果" hidden><div id="sample" hidden>琉璃　Aa 0123</div>
 <div id="spinner">正在读取轮廓…</div></div>
@@ -81,12 +87,14 @@ select{padding:6px;flex:1}#styleName{flex:1}
 <button id="play">暂停</button><input type="range" min="0" step="1" id="scrub" aria-label="选择预览帧"><output id="counter"></output>
 </div>
 <div id="caption"><small id="size"></small><small>仅预览材质，文稿内的文字保持可编辑</small></div>
+<div id="quick" hidden><small>常用样式</small></div>
 <div class="sectionHead"><h2>材质库</h2><small id="count"></small></div>
 <div id="choices"></div>
 </section>
 <aside>
 <div class="sectionHead"><h2 id="current">调整材质</h2><button class="link" id="reset">恢复预设</button></div>
 <div class="row"><label for="mode">应用方式</label><select id="mode"><option value="static">静态材质</option><option value="fusion">分裂与融合 · 循环 GIF</option></select></div>
+<small id="rotationNote" hidden></small>
 <div id="controls">
 <div id="motionPanel" hidden><div id="motion"></div><p id="timing"></p>
 <small>停留时间和间隙按比例设置。动图沿长边分裂，文字位置不变。</small></div>
@@ -103,7 +111,7 @@ select{padding:6px;flex:1}#styleName{flex:1}
 </main>
 <section id="finish" hidden><h1 id="endTitle"></h1><p id="endText"></p></section>
 <footer id="bottom"><span id="notice" role="status">调整滑块即可预览</span><div class="actions">
-<button id="restore" class="link">还原打开时设置</button><button id="cancel">取消</button><button id="apply" class="primary" disabled>应用到选区</button></div></footer>
+<button id="restore" class="link">还原打开时设置</button><button id="cancel">取消</button><button id="apply" class="primary" title="Ctrl+Enter 应用，Esc 取消" disabled>应用到选区</button></div></footer>
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
@@ -122,8 +130,46 @@ async function api(op,data={}){
   if(!r.ok)throw Error(answer.error||'编辑已结束，请重新打开工作台');
   return answer;
 }
+const past=[],future=[];
+let lastField='',lastTime=0;
+function historyState(){
+  $('undo').disabled=!past.length;$('redo').disabled=!future.length;
+}
+function remember(field=''){
+  if(!selected)return;
+  const now=performance.now();
+  if(!field||lastField!==field||now-lastTime>550){
+    past.push(JSON.stringify(selected));
+    if(past.length>50)past.shift();
+  }
+  lastField=field;lastTime=now;
+  future.length=0;historyState();
+}
+function travel(from,to){
+  if(!from.length||writing||done)return;
+  to.push(JSON.stringify(selected));lastField='';
+  selected=JSON.parse(from.pop());historyState();sync();queue();
+}
+$('undo').onclick=()=>travel(past,future);
+$('redo').onclick=()=>travel(future,past);
+window.addEventListener('keydown',e=>{
+  if(!selected||writing||done||e.isComposing)return;
+  if(e.key==='Escape'){e.preventDefault();$('cancel').click();return}
+  if(!(e.ctrlKey||e.metaKey))return;
+  if(e.key==='Enter'){
+    e.preventDefault();document.activeElement?.blur();
+    if(!$('apply').disabled)$('apply').click();
+    return;
+  }
+  if(e.target.matches?.('input[type=text],input[type=number]'))return;
+  const key=e.key.toLowerCase();
+  if(key==='z'||key==='y'){
+    e.preventDefault();$(key==='y'||e.shiftKey?'redo':'undo').click();
+  }
+});
 function update(k,v){
-  selected.options[k]=v;
+  if(selected.options[k]===v)return;
+  remember(k);selected.options[k]=v;
   if(k==='color'&&!('color2' in selected.options))$('color2').value=v;
   sync();queue();
 }
@@ -168,6 +214,10 @@ function sync(){
   for(const b of $('choices').children)b.setAttribute('aria-pressed',b.dataset.key===preset);
 }
 function choose(v){
+  if(model.rotation&&v.mode==='fusion'){
+    message('已旋转的组仅支持静态材质。请先在演示文稿中将角度恢复为 0°。',true);return;
+  }
+  remember();
   selected={preset:v.preset,options:{...v.options},mode:v.mode||'static'};
   if(selected.mode==='fusion')selected.options.period??=model.loop;
   sync();queue();
@@ -212,6 +262,7 @@ function show(){
   $('size').textContent=model.size.join(' × ')+' px　·　'+(model.masked?'原始形状':'圆角材质')+'　·　'+Math.round(100*previewImages.scale)+'% 采样';
 }
 function queue(){
+  $('before').setAttribute('aria-pressed','false');$('before').textContent='查看底图';
   serial++;pending=true;clearTimeout(timer);pause();$('transport').hidden=true;
   $('apply').disabled=true;$('spinner').hidden=false;$('spinner').textContent='正在计算折射…';
   timer=setTimeout(preview,selected.mode==='fusion'?230:100);
@@ -292,6 +343,18 @@ window.addEventListener('pagehide',()=>{
 });
 safe(async()=>{
   model=await api('init');library=model.library;list();fields();
+  if(model.rotation){
+    $('mode').disabled=true;
+    $('sample').style.transform='rotate('+model.rotation+'deg)';
+    $('rotationNote').hidden=false;
+    $('rotationNote').textContent='整组旋转 '+Number(model.rotation.toFixed(2))+'°，按当前角度刷新静态材质。';
+  }
+  for(const s of model.quick||[]){
+    if(model.rotation&&s.mode==='fusion')continue;
+    const b=document.createElement('button');
+    b.textContent=s.name;b.onclick=()=>choose(s);
+    $('quick').append(b);$('quick').hidden=false;
+  }
   for(const [k,label] of Object.entries(labels)){
     if(!(k in model.presets))continue;
     const b=document.createElement('button');b.dataset.key=k;b.title=k;

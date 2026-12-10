@@ -6,6 +6,7 @@ approximate refractive surface renderer, not a ray-traced optical simulation.
 from dataclasses import dataclass, replace
 from pathlib import Path
 import argparse, json, math, re
+from pose import Pose
 import numpy as np
 from PIL import Image, ImageFilter
 from scipy.ndimage import distance_transform_edt, gaussian_filter
@@ -235,7 +236,7 @@ def _reading_backing(col, mode, depth, coverage):
 
 class Surface:
     """A reusable backdrop and a signed-distance surface in output pixels."""
-    def __init__(self, background, rect, m, mask=None, *, sdf=None):
+    def __init__(self, background, rect, m, mask=None, *, sdf=None, rotation=0):
         self.m = m
         self.x, self.y, self.w, self.h = map(int, rect)
         x, y, w, h = self.x, self.y, self.w, self.h
@@ -243,6 +244,7 @@ class Surface:
         if (W < 2 or H < 2 or x < 0 or y < 0 or min(w,h) < 8 or
                 x+w > W or y+h > H or W*H > 4_000_000 or w*h > 1_600_000):
             raise ValueError("Material rectangle or background too large / outside slide")
+        self.pose = Pose(rect,background.size,rotation)
         self.s = min(w, h)
         self.xx, self.yy = np.meshgrid(np.arange(w, dtype=np.float32) + .5,
                                       np.arange(h, dtype=np.float32) + .5)
@@ -342,7 +344,7 @@ class Surface:
         if lens:
             x -= (self.xx-self.w/2)*lens
             y -= (self.yy-self.h/2)*lens
-        return x, y
+        return self.pose.samples(x,y)
 
     def _iors(self):
         m = self.m
@@ -370,7 +372,7 @@ class Surface:
 
     def frame(self,phase=0,animate=False):
         m=self.m;t=self.t;d=self.d
-        angle=math.radians(m.light)+(.3*math.sin(phase) if animate else 0)
+        angle=math.radians(m.light)-self.pose.radians+(.3*math.sin(phase) if animate else 0)
         wave=1+.12*np.sin(self.xx/self.w*2*math.pi+self.yy/self.h*2-phase) if animate else 1
         iors = self._iors()
         if len(iors) == 1:
@@ -407,13 +409,13 @@ def gif_timing(frames, fps):
     return [10*(b-a) for a,b in zip(ticks,ticks[1:])]
 
 
-def render_material(background,output,rect,preset="crystal",overrides=None,mask=None,frames=24,fps=12,*,wps_export=False):
+def render_material(background,output,rect,preset="crystal",overrides=None,mask=None,frames=24,fps=12,*,wps_export=False,rotation=0):
     with Image.open(background) as im:
         im=im.convert("RGB")
         maskimg=None
         if mask is not None:
             with Image.open(mask) as mi:maskimg=slide_mask(mi,rect,im.size,wps_export=wps_export)
-        g=Surface(im,rect,material(preset,overrides),maskimg)
+        g=Surface(im,rect,material(preset,overrides),maskimg,rotation=rotation)
     out=Path(output)
     if out.suffix.lower()==".gif":
         if type(frames)!=int or type(fps)!=int or not 8<=frames<=60 or not 4<=fps<=30 or g.w*g.h*frames>25_000_000:raise ValueError("Animation limit exceeded")
@@ -429,9 +431,10 @@ if __name__=="__main__":
     p.add_argument("--preset",choices=PRESETS,default="crystal");p.add_argument("--mask")
     p.add_argument("--options-json",default="{}");p.add_argument("--frames",type=int,default=24);p.add_argument("--fps",type=int,default=12)
     for k,(lo,hi) in RANGES.items():p.add_argument("--"+k,type=float)
+    p.add_argument("--rotation",type=float,default=0)
     p.add_argument("--color");p.add_argument("--color2")
     a=p.parse_args();opts=json.loads(a.options_json)
     for k in (*RANGES,"color","color2"):
         v=getattr(a,k)
         if v is not None:opts[k]=v
-    render_material(a.background,a.output,a.rect,a.preset,opts,a.mask,a.frames,a.fps)
+    render_material(a.background,a.output,a.rect,a.preset,opts,a.mask,a.frames,a.fps,rotation=a.rotation)
