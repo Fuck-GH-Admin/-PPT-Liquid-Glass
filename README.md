@@ -39,9 +39,9 @@ Windows Microsoft PowerPoint 原生 PPAM 加载项的源码原型。目标是将
     .venv/bin/python -m unittest discover -s tests -v
     .venv/bin/python src/demo.py
 
-## 已知边界 / Windows 验收清单
+## 兼容性与验收
 
-当前服务器是 Linux，不能执行 Microsoft PowerPoint COM/VBA。已测试实际渲染器、GIF、多帧透明、几何、RibbonX ZIP 注入和回调静态匹配；PPAM 真机编译、Office 的 PNG/GIF 实际显示、动画窗格、加载项安装尚未真机验收，不宣称已通过。
+已在 Windows 10 的 PowerPoint LTSC 2021（16.0.14334.20974）上通过 VBA 手工导入、PPAM 构建与加载、静态玻璃和椭圆水晶玻璃验收。该环境的默认 Office 策略要求走手工导入路径。
 - 静态与动态素材为嵌入的底图快照，不是 Office 放映实时着色器。移动文本框、改变尺寸或背景后需刷新；背景对象在放映中移动时不会重新折射。
 - 静态 PNG 和 GIF 为与原文字独立的下层图片。移动时先移动文字再刷新；直接手动给文字加动画不会自动绑定玻璃；刷新会替换图片层，其动画需重新添加。移除玻璃恢复原填充/线条的可见性，不自动删除用户原有文本动画。
 - GIF 为 256 色、单比特透明，可能有轻微色带/边缘锯齿；视 PowerPoint 版本而定，编辑模式可能仅显示首帧，放映模式才循环。
@@ -60,7 +60,7 @@ tests/ —— Python 测试和打包检查
 
 ## v0.2-dev：Linux WPS 优先、PowerPoint 双端适配
 
-WPS JS 适配器源码在 wps/，本地渲染桥在 src/bridge.py，安装/开发说明见 wps/README.md。PowerPoint 保留原有 VBA/PPAM 路线，共用同一个 Python 渲染核心和 PPTX 嵌入素材。WPS 开发加载项为源码 overlay，尚未在实际 WPS GUI 验收；不能宣称已经可直接安装。建议建立独立 Git 仓库 PPT-Liquid-Glass，使用单仓库维护核心、适配器、跨端测试。尚未创建远程仓库。
+WPS JS 适配器源码在 wps/，本地渲染桥在 src/bridge.py，开发安装与真机验收范围见 wps/README.md。PowerPoint 的 VBA/PPAM 适配器共用同一个 Python 渲染核心和 PPTX 嵌入素材。
 
 ## v0.3-dev · LIULI material library
 

@@ -83,15 +83,25 @@ def mask_field(mask,w,h):
     partial=(alpha>0)&(alpha<1)
     d[partial]=.5-alpha[partial]
     return d,alpha
-def slide_mask(mask,rect,slide_size):
+def slide_mask(mask,rect,slide_size,*,wps_export=False):
     """Validate isolated white-on-black full-slide export, then crop."""
     if mask.size!=slide_size:raise ValueError("Mask slide dimensions differ from backdrop")
     a=np.array(mask.convert("RGB"))
     if np.max(np.ptp(a,axis=2))>5:raise ValueError("Mask export must be monochrome")
     x,y,w,h=rect
+    width,height=slide_size
+    if wps_export and (x+w<width or y>0 or y+h<height):
+        # WPS can pad the export with up to two solid-white columns. The shape
+        # cannot account for a full-height white border outside its bounds.
+        border=0
+        for column in range(1,min(3,width)):
+            if not np.all(a[:,-column]==255):break
+            border=column
+        if border and not np.all(a[:,-border-1]==255):
+            a[:,-border:]=a[:,-border-1:-border]
     outside=a[:,:,0].copy();outside[y:y+h,x:x+w]=0
     if np.count_nonzero(outside>16)>max(20,w+h):raise ValueError("Mask export includes objects outside selected shape")
-    return mask.convert("L").crop((x,y,x+w,y+h))
+    return Image.fromarray(a).convert("L").crop((x,y,x+w,y+h))
 class Surface:
     def __init__(self,background,rect,m,mask=None):
         self.m=m
@@ -156,12 +166,12 @@ class Surface:
         result=np.concatenate([srgb(col),self.alpha[...,None]],axis=2)
         return Image.fromarray(np.uint8(np.clip(result*255+.5,0,255)),"RGBA")
 
-def render_material(background,output,rect,preset="crystal",overrides=None,mask=None,frames=24,fps=12):
+def render_material(background,output,rect,preset="crystal",overrides=None,mask=None,frames=24,fps=12,*,wps_export=False):
     with Image.open(background) as im:
         im=im.convert("RGB")
         maskimg=None
         if mask is not None:
-            with Image.open(mask) as mi:maskimg=slide_mask(mi,rect,im.size)
+            with Image.open(mask) as mi:maskimg=slide_mask(mi,rect,im.size,wps_export=wps_export)
         g=Surface(im,rect,material(preset,overrides),maskimg)
     out=Path(output)
     if out.suffix.lower()==".gif":

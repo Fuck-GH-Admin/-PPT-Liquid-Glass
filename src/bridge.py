@@ -48,7 +48,7 @@ def render_request(data):
             maskfile=None
             if mask is not None:
                 maskfile=Path(d)/"mask.png";maskfile.write_bytes(mask)
-            render_material(bg,out,rect,preset,args,maskfile,frames,fps)
+            render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True)
         else:render(bg,out,rect,preset=preset,**opt)
         return {"asset":base64.b64encode(out.read_bytes()).decode("ascii"),"suffix":suffix}
 

@@ -66,6 +66,33 @@ function best(fn){try{return fn()}catch(e){console.warn("Liquid Glass cleanup:",
 function startUndo(c){if(typeof c.app.StartNewUndoEntry==="function")c.app.StartNewUndoEntry()}
 function restoreView(c){best(()=>c.win.View.GotoSlide(c.slide.SlideIndex));best(()=>c.sh.Select())}
 function remove(c,pic){for(const old of owned(c.slide,c.key))if(!pic||old.Id!==pic.Id)old.Delete()}
+function duplicateSlide(c){
+    const slides=c.pres.Slides, index=c.slide.SlideIndex, count=slides.Count;
+    const range=typeof c.slide.Duplicate==="function"
+        ? c.slide.Duplicate()
+        : slides.Range(index).Duplicate();
+    const copy=range?.Item(1);
+    if(copy)return copy;
+    // Some hosts return no range even after inserting the duplicate.
+    if(slides.Count===count+1)return slides.Item(index+1);
+    throw Error("无法复制幻灯片以导出玻璃素材。");
+}
+function readPng(fs,path){
+    let buffer;
+    if(typeof fs.ReadFileAsArrayBuffer==="function"){
+        try{buffer=fs.ReadFileAsArrayBuffer(path)}catch(e){console.warn("Liquid Glass PNG read:",e)}
+    }
+    if(buffer?.byteLength){
+        const bytes=new Uint8Array(buffer), chunks=[];
+        for(let offset=0;offset<bytes.length;offset+=8192){
+            chunks.push(String.fromCharCode(...bytes.subarray(offset,offset+8192)));
+        }
+        return btoa(chunks.join(""));
+    }
+    // Older WPS builds may sign-extend bytes when returning a binary string.
+    const binary=fs.readAsBinaryString(path);
+    return btoa(binary.replace(/[\uff80-\uffff]/g,byte=>String.fromCharCode(byte.charCodeAt(0)&0xff)));
+}
 async function config(){
     if(!root.LG_CONFIG)await new Promise((resolve,reject)=>{
         const script=document.createElement("script");script.src="liquidglass-local.js";
@@ -86,6 +113,15 @@ function temporary(c){
     if(!fs.Exists(dir))throw Error("不能创建临时目录。");
     return {fs,dir,sep};
 }
+function cleanTemporary({fs,dir,sep}){
+    // WPS exposes a separate operation for removing an empty directory.
+    for(const name of ["background.png","mask.png","glass.png","glass.gif"]){
+        const path=dir+sep+name;
+        best(()=>{if(fs.Exists(path))fs.Remove(path)});
+    }
+    if(typeof fs.rmdirSync==="function")best(()=>fs.rmdirSync(dir));
+    best(()=>{if(fs.Exists(dir))fs.Remove(dir)});
+}
 async function apply(preset,flow,materialOptions={}){
     if(busy)throw Error("正在渲染，请稍候。");
     busy=true;
@@ -102,7 +138,7 @@ async function apply(preset,flow,materialOptions={}){
         t=temporary(c);
         const bg=t.dir+t.sep+"background.png";
         startUndo(c);
-        clone=c.pres.Slides.Range(c.slide.SlideIndex).Duplicate().Item(1);
+        clone=duplicateSlide(c);
         for(let i=clone.Shapes.Count;i>=c.z;i--)clone.Shapes.Item(i).Delete();
         for(const old of owned(clone,c.key))old.Delete();
         clone.Export(bg,"PNG",g.iw,g.ih);
@@ -110,7 +146,7 @@ async function apply(preset,flow,materialOptions={}){
         let maskPath;
         if(optical&&Number(c.sh.Type)!==17){
             // Isolate and recolor only the duplicate, never the original shape.
-            clone=c.pres.Slides.Range(c.slide.SlideIndex).Duplicate().Item(1);
+            clone=duplicateSlide(c);
             for(let i=clone.Shapes.Count;i>=1;i--)if(i!==c.z)clone.Shapes.Item(i).Delete();
             const sh=clone.Shapes.Item(1);
             clone.FollowMasterBackground=0;clone.DisplayMasterShapes=0;
@@ -128,7 +164,7 @@ async function apply(preset,flow,materialOptions={}){
         const opts=optical?{...materialOptions}:{strength:options.strength};
         if(!optical)for(const k of ["radius","blur","tint"])if(options[k]!==null)opts[k]=options[k];
         if(flow){opts.fps=12;opts.frames=Math.max(8,Math.min(Math.round(options.loop*12),Math.floor(24000000/(g.rect[2]*g.rect[3]))))}
-        const res=await fetch(cfg.url,{method:"POST",headers:{"Content-Type":"application/json","X-Glass-Token":cfg.token},body:JSON.stringify({mode:flow?"flow":"static",preset,rect:g.rect,background:btoa(t.fs.readAsBinaryString(bg)),options:opts,...(maskPath?{mask:btoa(t.fs.readAsBinaryString(maskPath))}:{})})});
+        const res=await fetch(cfg.url,{method:"POST",headers:{"Content-Type":"application/json","X-Glass-Token":cfg.token},body:JSON.stringify({mode:flow?"flow":"static",preset,rect:g.rect,background:readPng(t.fs,bg),options:opts,...(maskPath?{mask:readPng(t.fs,maskPath)}:{})})});
         const result=await res.json();
         if(!res.ok||!result.asset)throw Error(result.error||"渲染失败。");
         if(result.suffix!==(flow?".gif":".png"))throw Error("输出格式不匹配。");
@@ -162,7 +198,7 @@ async function apply(preset,flow,materialOptions={}){
             }
         }
         if(c&&!viewRestored)restoreView(c);
-        if(t)best(()=>t.fs.Remove(t.dir));
+        if(t)cleanTemporary(t);
         busy=false;
     }
 }

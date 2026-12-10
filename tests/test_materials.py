@@ -32,6 +32,22 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(slide_mask(im,self.rect,self.bg.size).size,(400,160))
         ImageDraw.Draw(im).rectangle((0,0,35,220),fill="white")
         with self.assertRaises(ValueError):slide_mask(im,self.rect,self.bg.size)
+    def test_wps_mask_export_right_border(self):
+        size=(300,160)
+        rect=(230,45,70,70)
+        clean=Image.new("RGB",size,"black")
+        ImageDraw.Draw(clean).ellipse((230,45,299,114),fill="white")
+        exported=clean.copy()
+        ImageDraw.Draw(exported).rectangle((298,0,299,159),fill="white")
+        with self.assertRaisesRegex(ValueError,"outside"):
+            slide_mask(exported,rect,size)
+        fixed=slide_mask(exported,rect,size,wps_export=True)
+        self.assertEqual(fixed.getpixel((69,35)),255)
+        self.assertEqual(fixed.getpixel((69,0)),0)
+        np.testing.assert_array_equal(np.asarray(fixed)[:,:-2],np.asarray(slide_mask(clean,rect,size))[:,:-2])
+        ImageDraw.Draw(exported).rectangle((5,5,30,30),fill="white")
+        with self.assertRaisesRegex(ValueError,"outside"):
+            slide_mask(exported,rect,size,wps_export=True)
     def test_validate(self):
         for o in ({"ior":float("nan")},{"ior":.8},{"thickness":99},{"color":"x"},{"other":2}):
             with self.assertRaises(ValueError):material("crystal",o)

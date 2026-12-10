@@ -1,7 +1,7 @@
 /* Mocked host integration: real JS control logic, simulated WPS objects. */
 const assert=require("node:assert/strict");
 const {apply,native,geometry,serializeMaterial,readMaterial}=require("../wps/main.js");
-function mock(){
+function mock({arrayBuffer=true,returnsSlideRange=true}={}){
     let id=1, current, files=new Map(), alerts=[], effects=[], clones=0,maskExports=0;
     const tagset=()=>{let m=new Map();return {Item:k=>m.get(k)||"",Add:(k,v)=>m.set(k,v),Delete:k=>m.delete(k)}};
     function slide(){
@@ -10,8 +10,8 @@ function mock(){
             if(path.endsWith("mask.png")){
                 assert.equal(this.Shapes.Count,1);assert.equal(this.FollowMasterBackground,0);assert.equal(this.DisplayMasterShapes,0);
                 const shape=this.Shapes.Item(1);assert.equal(shape.Fill.ForeColor.RGB,16777215);assert.equal(shape.Line.Visible,0);
-                assert.equal(shape.TextFrame.TextRange.Text,"");maskExports++;files.set(path,"test MASK");
-            }else files.set(path,"test PNG");
+                assert.equal(shape.TextFrame.TextRange.Text,"");maskExports++;files.set(path,"\x89test MASK");
+            }else files.set(path,"\x89test PNG");
         }};
         s.Shapes={get Count(){return arr.length},Item:i=>arr[i-1],AddPicture:(p,l,save,x,y,w,h)=>add(13,x,y,w,h)};
         function add(type,x,y,w,h){
@@ -26,10 +26,31 @@ function mock(){
     const s=slide(), bg=s.add(13,0,0,960,540), sh=s.add(17,100,100,300,150);
     sh.Select();
     const win={Selection:{get ShapeRange(){return {Count:1,Item:()=>current}}},View:{Slide:s,GotoSlide(){}}};
-    global.Application={ActivePresentation:{Name:"Test",FullName:"/test.pptx",PageSetup:{SlideWidth:960,SlideHeight:540},Slides:{Range:()=>({Duplicate:()=>{let cp=s.copy();return {Item:()=>cp}}})}},ActiveWindow:win,StartNewUndoEntry(){},Env:{GetTempPath:()=>"/tmp/"},FileSystem:{Mkdir:p=>files.set(p,""),Exists:p=>files.has(p),Remove:p=>{for(const k of files.keys())if(k.startsWith(p))files.delete(k)},readAsBinaryString:p=>files.get(p),writeAsBinaryString:(p,v)=>files.set(p,v)}};
+    let copiedSlide;
+    s.Duplicate=()=>{
+        copiedSlide=s.copy();
+        return returnsSlideRange?{Item:()=>copiedSlide}:null;
+    };
+    const slides={get Count(){return 1+clones},Item:i=>i===2?copiedSlide:s};
+    const fs={
+        Mkdir:p=>files.set(p,""),Exists:p=>files.has(p),
+        Remove:p=>{if(files.get(p)!==""||!arrayBuffer)removeEntry(p)},
+        writeAsBinaryString:(p,v)=>files.set(p,v)
+    };
+    function removeEntry(p){
+        assert.ok(![...files.keys()].some(k=>k.startsWith(p+"/")));
+        return files.delete(p);
+    }
+    if(arrayBuffer){
+        fs.rmdirSync=removeEntry;
+        fs.ReadFileAsArrayBuffer=p=>Uint8Array.from(files.get(p),byte=>byte.charCodeAt(0)).buffer;
+    }else{
+        fs.readAsBinaryString=p=>files.get(p).replace("\x89","\uff89");
+    }
+    global.Application={ActivePresentation:{Name:"Test",FullName:"/test.pptx",PageSetup:{SlideWidth:960,SlideHeight:540},Slides:slides},ActiveWindow:win,StartNewUndoEntry(){},Env:{GetTempPath:()=>"/tmp/"},FileSystem:fs};
     global.LG_CONFIG={url:"http://127.0.0.1:38961/render",token:"test"};
     global.alert=x=>alerts.push(x);
-    global.fetch=async(url,args)=>{let d=JSON.parse(args.body);assert.equal(d.background,btoa("test PNG"));return {ok:true,json:async()=>({asset:btoa("sample image"),suffix:d.mode==="flow"?".gif":".png"})}};
+    global.fetch=async(url,args)=>{let d=JSON.parse(args.body);assert.equal(d.background,btoa("\x89test PNG"));return {ok:true,json:async()=>({asset:btoa("sample image"),suffix:d.mode==="flow"?".gif":".png"})}};
     return {s,sh,bg,effects,files,alerts,get clones(){return clones},get maskExports(){return maskExports}};
 }
 (async()=>{
@@ -54,7 +75,7 @@ function mock(){
     m.sh.Type=5;
     const fetchBefore=global.fetch;
     global.fetch=async(url,args)=>{
-        const d=JSON.parse(args.body);assert.equal(d.mask,btoa("test MASK"));assert.equal(d.preset,"aurora");
+        const d=JSON.parse(args.body);assert.equal(d.mask,btoa("\x89test MASK"));assert.equal(d.preset,"aurora");
         return fetchBefore(url,args);
     };
     await apply("aurora",false,{color:"#c7a0e5"});
@@ -64,5 +85,8 @@ function mock(){
     global.fetch=async()=>({ok:false,json:async()=>({error:"mock render failed"})});
     await assert.rejects(()=>apply("clear",false),/mock render failed/);
     assert.equal(m.s.Shapes.Count,2);assert.equal(m.sh.Fill.Visible,-1);assert.equal(m.clones,0);assert.equal(m.files.size,0);
+    const legacy=mock({arrayBuffer:false,returnsSlideRange:false});
+    await apply("clear",false);
+    assert.equal(legacy.s.Shapes.Count,3);assert.equal(legacy.clones,0);assert.equal(legacy.files.size,0);
     console.log("WPS mocked apply / refresh / remove / animation / cleanup passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});

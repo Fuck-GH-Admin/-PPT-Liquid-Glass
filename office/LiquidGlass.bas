@@ -195,7 +195,7 @@ End Function
 Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean, Optional ByVal custom As String = "")
     Dim s As Slide, sh As Shape, clone As Slide, dr As SlideRange, pic As Shape
     Dim fs As Object, shell As Object, root As String, temp As String, bg As String, output As String, cmd As String
-    Dim sw As Double, shgt As Double, scale As Double, imgW As Long, imgH As Long
+    Dim sw As Double, shgt As Double, renderScale As Double, imgW As Long, imgH As Long
     Dim x As Long, y As Long, w As Long, h As Long, z As Long, i As Long, status As Long
     Dim f As Long, seconds As Double, oldFill As Long, oldLine As Long, firstApply As Boolean
     Dim savedErr As String, ownerKey As String, maskPath As String, matArgs As String
@@ -219,12 +219,12 @@ Private Sub ApplyGlass(ByVal material As String, ByVal flow As Boolean, Optional
     sw = ActivePresentation.PageSetup.SlideWidth
     shgt = ActivePresentation.PageSetup.SlideHeight
     If sh.Left < 0 Or sh.Top < 0 Or sh.Left + sh.Width > sw + 0.01 Or sh.Top + sh.Height > shgt + 0.01 Then Err.Raise vbObjectError + 22, , "The selected text box must be inside the slide."
-    scale = 2.5
-    If sw * scale > 2400 Then scale = 2400 / sw
-    If shgt * scale > 1600 Then scale = 1600 / shgt
-    If optical And sh.Width * sh.Height * scale * scale > 1500000 Then scale = Sqr(1500000 / (sh.Width * sh.Height))
-    If flow And sh.Width * sh.Height * scale * scale > 650000 Then scale = Sqr(650000 / (sh.Width * sh.Height))
-    imgW = CLng(sw * scale): imgH = CLng(shgt * scale)
+    renderScale = 2.5
+    If sw * renderScale > 2400 Then renderScale = 2400 / sw
+    If shgt * renderScale > 1600 Then renderScale = 1600 / shgt
+    If optical And sh.Width * sh.Height * renderScale * renderScale > 1500000 Then renderScale = Sqr(1500000 / (sh.Width * sh.Height))
+    If flow And sh.Width * sh.Height * renderScale * renderScale > 650000 Then renderScale = Sqr(650000 / (sh.Width * sh.Height))
+    imgW = CLng(sw * renderScale): imgH = CLng(shgt * renderScale)
     x = CLng(sh.Left * imgW / sw): y = CLng(sh.Top * imgH / shgt)
     w = CLng((sh.Left + sh.Width) * imgW / sw) - x
     h = CLng((sh.Top + sh.Height) * imgH / shgt) - y
