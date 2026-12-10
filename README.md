@@ -2,6 +2,10 @@
 
 Windows Microsoft PowerPoint 原生 PPAM 加载项的源码原型。目标是将现有文本框转为具有真正底图折射特征的玻璃效果，并提供原生动画和材质动画。
 
+## 玻璃效果调研与开发规划
+
+[32 份项目与教程复现文档](docs/research/liquid-glass/README.md) · [LIULI 内核实验](docs/research/liquid-glass/experiments/liuli-baseline.md) · [调研后的开发建议](docs/research/liquid-glass/SYNTHESIS.md) · [五项功能路线图](docs/DEVELOPMENT_ROADMAP.md)
+
 ## 先看效果
 
 - demo/preview.html：本地浏览器直接打开，可切换真实渲染出的透明、磨砂、科技蓝、流动材质及原始底图。

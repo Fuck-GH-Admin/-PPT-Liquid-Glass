@@ -113,6 +113,10 @@ WPS 和 PowerPoint 各自使用真实 GUI 验证：创建后确实出现原生�
 - 保护原始页面、对象、文字、用户动画及组合；所有临时页面、渲染文件、缓存目录应有明确生命周期。失败时不可将不完整组件当作成功结果。
 - 继续使用共享光学渲染核心和独立宿主适配器。文稿资源本地处理，默认不依赖远程渲染服务。
 
+## 调研与实验依据
+
+2026-12-11 补充了[32 份独立调研报告](research/liquid-glass/README.md)、[跨项目数值复算](research/liquid-glass/experiments/probes.md)、[当前 LIULI 内核实验](research/liquid-glass/experiments/liuli-baseline.md)和[对应五个方向的开发建议](research/liquid-glass/SYNTHESIS.md)。建议先用两块独立原生组验证换图、文字、动画和保存重开。双端实机结果待补。
+
 ## 基线相关文档
 
 - [项目 README](../README.md)
