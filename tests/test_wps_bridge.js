@@ -54,17 +54,31 @@ async function exercise({url,token,bg,mask}){
             global.LG_CONFIG={url,token};el.onload();
         }}
     };
-    const replies=[];
+    const replies=[],requests=[];
+    let fusion=false;
     global.fetch=async(path,opts)=>{
+        requests.push(JSON.parse(opts.body));
         const response=await request(path,{...opts,headers:{...opts.headers,Origin:"http://127.0.0.1:39001"}});
         const result=await response.json();
         assert.equal(response.ok,true,result.error);
         replies.push(result);
         if(result.editor){
-            const applied=await request(result.url+"apply",{method:"POST",
-                headers:{Origin:new URL(result.url).origin,"Content-Type":"application/json"},
-                body:JSON.stringify({preset:"rose",options:{smooth:.4,rimpx:7,profile:.5,light:105}})});
-            assert.equal((await applied.json()).status,"applied");
+            const controls=fusion?
+                {mode:"fusion",preset:"jade",options:{period:1.5,rest:.1,apart:.2,bridge:.25,gap:.15}}:
+                {preset:"rose",options:{smooth:.4,rimpx:7,profile:.5,light:105}};
+            async function editorAction(action){
+                const reply=await request(result.url+action,{method:"POST",
+                    headers:{Origin:new URL(result.url).origin,"Content-Type":"application/json"},
+                    body:JSON.stringify(controls)});
+                const data=await reply.json();
+                assert.equal(reply.ok,true,data.error);return data;
+            }
+            const preview=await editorAction("preview");
+            if(fusion){
+                assert.equal(preview.frames.length,18);assert.equal(preview.period,1.5);
+                assert.ok(new Set(preview.frames).size>2);
+            }else assert.equal(atob(preview.asset).slice(1,4),"PNG");
+            assert.equal((await editorAction("apply")).status,"applied");
         }
         return {ok:response.ok,json:async()=>result};
     };
@@ -83,10 +97,20 @@ async function exercise({url,token,bg,mask}){
     await LGFusion();
     assert.equal(groupMembers(s.Shapes.Item(2)).mat.file.slice(0,3),"GIF");
     assert.equal(sh.Tags.Item("LG_MODE"),"fusion");
+    fusion=true;
+    await LGStudio();
+    assert.deepEqual(alerts,[]);
+    assert.equal(requests.at(-3).initialMode,"fusion");
+    assert.equal(requests.at(-2).mode,"poll");
+    assert.equal(replies.at(-2).mode,"fusion");assert.equal(replies.at(-2).asset,undefined);
+    assert.equal(requests.at(-1).mode,"fusion");assert.equal(requests.at(-1).options.frames,18);
+    assert.equal(readMaterial(sh.Tags.Item("LG_MATERIAL_OPTIONS")).period,1.5);
+    assert.equal(sh.Tags.Item("LG_PRESET"),"jade");
+    assert.equal(groupMembers(s.Shapes.Item(2)).mat.file.slice(0,3),"GIF");
     await LGRemove();
     assert.equal(s.Shapes.Item(2),sh);assert.equal(files.size,0);assert.deepEqual(alerts,[]);
     assert.equal(scripts,1);
-    console.log("WPS simulated host + HTTP bridge and editor passed - masked static, cache, edit, readability, fusion, remove");
+    console.log("WPS simulated host + HTTP bridge and editor passed - masked static, cache, edit, readability, fusion preview + apply, remove");
 }
 (async()=>{
     const child=spawn(process.env.LG_PYTHON||"python3",["-c",service],{

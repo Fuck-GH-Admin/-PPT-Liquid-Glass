@@ -29,7 +29,13 @@ section,aside{min-width:0;background:white;border:1px solid var(--line);border-r
 .active,button[aria-pressed=true]{color:var(--blue);border-color:#2257da;background:#f2f6ff}
 .stage{display:grid;place-items:center;position:relative;background:radial-gradient(#c6d2e5 0.85px,transparent 1px) 0 0/12px 12px,#ebf0f8;border-radius:10px;overflow:hidden;min-height:240px;height:clamp(245px,39vh,465px)}
 #art{max-width:96%;max-height:95%;position:absolute;box-shadow:0 3px 20px #20345822}
-#stage.compare #art{filter:none}
+#art.moving{width:96%;height:95%;object-fit:contain;box-shadow:none}
+#transport{margin:12px 0 8px;gap:12px}
+#transport output{font-size:12px;white-space:nowrap;color:var(--quiet);font-variant-numeric:tabular-nums}
+#transport button{min-width:60px;font-size:13px;padding:4px 10px}
+#motionPanel{margin:12px 0 16px;background:#f0f5ff;border-radius:9px;padding:10px 12px}
+#motionPanel p{font-size:12px;color:#546786}
+#mode{font-weight:600;color:var(--blue)}
 #sample{position:relative;font-size:clamp(13px,1.8vw,25px);font-weight:600;letter-spacing:.04em;pointer-events:none}
 #spinner{background:#0a2240dd;color:white;font-size:12px;border-radius:6px;padding:4px 8px;position:absolute;left:12px;bottom:12px}
 #caption{margin:10px 0 22px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -71,13 +77,20 @@ select{padding:6px;flex:1}#styleName{flex:1}
 <button id="type" aria-pressed="false">示例文字</button></div></div>
 <div class="stage" id="stage"><img id="art" alt="当前幻灯片底图与折射效果" hidden><div id="sample" hidden>琉璃　Aa 0123</div>
 <div id="spinner">正在读取轮廓…</div></div>
+<div id="transport" class="row" hidden>
+<button id="play">暂停</button><input type="range" min="0" step="1" id="scrub" aria-label="选择预览帧"><output id="counter"></output>
+</div>
 <div id="caption"><small id="size"></small><small>仅预览材质，文稿内的文字保持可编辑</small></div>
 <div class="sectionHead"><h2>材质库</h2><small id="count"></small></div>
 <div id="choices"></div>
 </section>
 <aside>
 <div class="sectionHead"><h2 id="current">调整材质</h2><button class="link" id="reset">恢复预设</button></div>
-<div id="controls"><div id="basic"></div>
+<div class="row"><label for="mode">应用方式</label><select id="mode"><option value="static">静态材质</option><option value="fusion">分裂与融合 · 循环 GIF</option></select></div>
+<div id="controls">
+<div id="motionPanel" hidden><div id="motion"></div><p id="timing"></p>
+<small>停留时间和间隙按比例设置。动图沿长边分裂，文字位置不变。</small></div>
+<div id="basic"></div>
 <div id="colors"></div>
 <details id="more"><summary>光学与轮廓</summary><div id="advanced"></div><small>固定边宽以输出像素计，设为 0 时使用比例。实测曲线可与物理折射混合。</small></details></div>
 <div class="row divider"><label for="readable">文字衬底</label>
@@ -98,7 +111,10 @@ let model, selected, library, previewImages, timer, serial=0, pending=false, ren
 const labels={crystal:'水晶',thin:'薄玻璃',thick:'厚玻璃',diamond:'钻石',amber:'琥珀',jade:'翡翠',amethyst:'紫晶',aquamarine:'海蓝',rose:'玫瑰',aurora:'极光',smoke:'烟晶',satin:'缎面'};
 const controls={thickness:['厚度',.01],ior:['折射率',.01],bevel:['倒角比例',.005],roughness:['粗糙度',.01],
   reflection:['反射强度',.01],density:['吸收密度',.01],dispersion:['色散',.001],radius:['圆角比例',.01],
-  light:['光向 °',1],rimpx:['固定边宽',1],localbevel:['局部倒角',.01],smooth:['法线平滑',.01],profile:['实测曲线',.01]};
+  light:['光向 °',1],rimpx:['固定边宽',1],localbevel:['局部倒角',.01],smooth:['法线平滑',.01],profile:['实测曲线',.01],
+  period:['周期（秒）',.05],rest:['首尾停留',.01],apart:['分开停留',.01],gap:['分离间隙',.01],bridge:['融合宽度',.01]};
+const motionFields=['period','rest','apart','gap','bridge'];
+let currentFrame=0, playing=false, startAt=0, tick=0;
 function message(s,error=false){$('notice').textContent=s;$('notice').className=error?'error':''}
 async function api(op,data={}){
   const r=await fetch(op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -126,7 +142,7 @@ function fields(){
       label.append(input);
     }
     if(name==='radius'&&model.masked){label.hidden=true}
-    ($(Object.keys(controls).indexOf(name)<6?'basic':'advanced')).append(label);
+    $(motionFields.includes(name)?'motion':Object.keys(controls).indexOf(name)<6?'basic':'advanced').append(label);
   }
   for(const k of ['color','color2']){
     const box=document.createElement('label');box.textContent=k==='color'?'主色':'渐变色';
@@ -137,6 +153,12 @@ function fields(){
 function sync(){
   const {preset,options}=selected, v={...model.presets[preset],...options};
   if(options.color&&!options.color2)v.color2=options.color;
+  const animated=selected.mode==='fusion';
+  $('mode').value=selected.mode;
+  $('motionPanel').hidden=!animated;
+  $('apply').textContent=animated?'应用循环动图':'应用到选区';
+  v.period=options.period??model.loop;
+  $('timing').textContent='两端各停 '+(v.period*v.rest).toFixed(2)+' 秒，分开停 '+(v.period*v.apart).toFixed(2)+' 秒';
   for(const k of Object.keys(controls)){
     $(k).value=v[k];$(k+'-value').value=Number(v[k].toFixed(4));
   }
@@ -145,20 +167,54 @@ function sync(){
   $('current').textContent=labels[preset]+' · 材质参数';
   for(const b of $('choices').children)b.setAttribute('aria-pressed',b.dataset.key===preset);
 }
-function choose(v){selected={preset:v.preset,options:{...v.options}};sync();queue()}
+function choose(v){
+  selected={preset:v.preset,options:{...v.options},mode:v.mode||'static'};
+  if(selected.mode==='fusion')selected.options.period??=model.loop;
+  sync();queue();
+}
+function pause(){
+  playing=false;cancelAnimationFrame(tick);$('play').textContent='播放';
+}
+function drawFrame(i){
+  currentFrame=i;
+  $('scrub').value=i;
+  $('counter').textContent=(i*previewImages.period/previewImages.frames.length).toFixed(2)+' / '+previewImages.period.toFixed(2)+' s';
+  if($('before').getAttribute('aria-pressed')!=='true'){
+    $('art').src='data:image/png;base64,'+previewImages.frames[i];
+  }
+}
+function play(){
+  if(!previewImages?.frames||playing||done)return;
+  playing=true;$('play').textContent='暂停';
+  const milliseconds=1000*previewImages.period/previewImages.frames.length;
+  startAt=performance.now()-currentFrame*milliseconds;
+  const advance=now=>{
+    if(!playing||done)return;
+    const i=Math.floor(Math.max(0,now-startAt)/milliseconds)%previewImages.frames.length;
+    if(i!==currentFrame)drawFrame(i);
+    tick=requestAnimationFrame(advance);
+  };
+  tick=requestAnimationFrame(advance);
+}
+$('play').onclick=()=>playing?pause():play();
+$('scrub').oninput=()=>{pause();drawFrame(Number($('scrub').value))};
+$('mode').onchange=()=>choose({...selected,mode:$('mode').value});
 function toggle(id){const b=$(id);b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')==='false');show()}
 function show(){
   if(!previewImages)return;
   const before=$('before').getAttribute('aria-pressed')==='true';
   $('before').textContent=before?'返回材质':'查看底图';
   $('sample').hidden=before||$('type').getAttribute('aria-pressed')!=='true';
-  $('art').src='data:image/png;base64,'+(before?previewImages.before:previewImages.asset);$('art').hidden=false;
+  $('art').classList.toggle('moving',!!previewImages.frames);
+  if(previewImages.frames&&!before)drawFrame(currentFrame);
+  else $('art').src='data:image/png;base64,'+(before?previewImages.before:previewImages.asset);
+  $('art').hidden=false;
   $('size').textContent=model.size.join(' × ')+' px　·　'+(model.masked?'原始形状':'圆角材质')+'　·　'+Math.round(100*previewImages.scale)+'% 采样';
 }
 function queue(){
-  serial++;pending=true;clearTimeout(timer);
+  serial++;pending=true;clearTimeout(timer);pause();$('transport').hidden=true;
   $('apply').disabled=true;$('spinner').hidden=false;$('spinner').textContent='正在计算折射…';
-  timer=setTimeout(preview,100);
+  timer=setTimeout(preview,selected.mode==='fusion'?230:100);
 }
 async function preview(){
   if(rendering||done||writing||!pending)return;
@@ -166,7 +222,15 @@ async function preview(){
   const n=serial;
   try{
     const next=await api('preview',selected);
-    if(n===serial&&!done){previewImages=next;show();$('apply').disabled=false;message('预览已更新，应用时按原尺寸渲染')}
+    if(n===serial&&!done){
+      previewImages=next;currentFrame=0;
+      if(next.frames){
+        $('transport').hidden=false;$('scrub').max=next.frames.length-1;
+        if(!matchMedia('(prefers-reduced-motion: reduce)').matches)play();
+      }
+      show();$('apply').disabled=false;
+      message(next.frames?'拖动进度条逐帧查看，应用时会重新计算嵌入的 GIF':'预览已更新，应用时按原尺寸渲染');
+    }
   }catch(e){if(n===serial&&!done)message(e.message,true)}
   finally{
     rendering=false;
@@ -184,9 +248,9 @@ async function persist(styles){
 }
 function safe(fn){return async ()=>{try{await fn()}catch(e){message(e.message,true)}}}
 function end(applied){
-  done=true;$('workspace').hidden=$('bottom').hidden=true;$('finish').hidden=false;
-  $('endTitle').textContent=applied?'材质已生成':'已取消编辑';
-  $('endText').textContent=applied?'请返回演示文稿查看写入结果。可以关闭此窗口。':'选区未更改，可以关闭此窗口。';
+  pause();done=true;$('workspace').hidden=$('bottom').hidden=true;$('finish').hidden=false;
+  $('endTitle').textContent=applied?(selected.mode==='fusion'?'已提交动图设置':'材质已生成'):'已取消编辑';
+  $('endText').textContent=applied?'请返回演示文稿等待渲染完成并查看写入结果。可以关闭此窗口。':'选区未更改，可以关闭此窗口。';
 }
 $('cancel').onclick=safe(async()=>{await api('cancel');end(false)});
 $('apply').onclick=safe(async()=>{
@@ -197,7 +261,7 @@ $('apply').onclick=safe(async()=>{
   finally{writing=false;$('workspace').inert=false;$('bottom').inert=false;$('spinner').hidden=true}
 });
 $('restore').onclick=()=>choose(model.initial);
-$('reset').onclick=()=>choose({preset:selected.preset,options:{}});
+$('reset').onclick=()=>choose({preset:selected.preset,mode:selected.mode,options:{}});
 $('readable').onchange=()=>update('readable',Number($('readable').value));
 for(const id of ['type','before'])$(id).onclick=()=>toggle(id);
 $('save').onclick=safe(async()=>{
@@ -232,7 +296,7 @@ safe(async()=>{
     if(!(k in model.presets))continue;
     const b=document.createElement('button');b.dataset.key=k;b.title=k;
     const img=new Image();img.alt='';img.src='data:image/png;base64,'+model.thumbs[k];
-    b.append(img,document.createTextNode(label));b.onclick=()=>choose({preset:k,options:{}});$('choices').append(b);
+    b.append(img,document.createTextNode(label));b.onclick=()=>choose({preset:k,mode:selected.mode,options:Object.fromEntries(Object.entries(selected.options).filter(([key])=>motionFields.includes(key)))});$('choices').append(b);
   }
   $('count').textContent=$('choices').children.length+' 种材质';
   choose(model.initial);

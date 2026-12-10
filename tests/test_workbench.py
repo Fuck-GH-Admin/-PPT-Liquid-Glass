@@ -203,6 +203,55 @@ class RendererSessionTests(unittest.TestCase):
         self.assertLess(ed.image(self.style,True)['scale'],1)
         self.assertEqual(ed.image(self.style).size,(966,425))
 
+    def test_host_period_between_frames(self):
+        response=self.run_mode("fusion",options=dict(period=1.37,frames=16,fps=12))
+        with Image.open(io.BytesIO(base64.b64decode(response["asset"]))) as image:
+            self.assertEqual(sum(f.info["duration"] for f in ImageSequence.Iterator(image)),1370)
+        ed=studio.Editor(self.bg,self.request['rect'],'jade',{},initial_mode='fusion',loop=1.37)
+        preview=ed.action("preview",ed.initial)
+        self.assertEqual(preview['period'],1.37)
+        self.assertEqual(len(preview['frames']),16)
+
+    def test_animation_handshake_matches_host_rebake(self):
+        src=self.dir/'预览.png'
+        out=self.dir/'output.png'
+        self.bg.save(src)
+        cmd=[sys.executable,str(SRC/'studio.py'),str(src),str(out),'30','10','100','70',
+             '--preset','jade','--initial-mode','fusion','--loop','1.5','--no-browser']
+        choice=dict(self.style,mode='fusion')
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
+            try:
+                url=proc.stdout.readline().strip()
+                meta=post(url,'init')
+                self.assertEqual(meta['initial']['mode'],'fusion')
+                self.assertEqual(meta['loop'],1.5)
+                preview=post(url,'preview',choice)
+                self.assertEqual(len(preview['frames']),18)
+                self.assertNotEqual(preview['frames'][0],preview['frames'][9])
+                self.assertEqual(preview['frames'][0],preview['frames'][-1])
+                post(url,'apply',choice)
+                self.assertEqual(proc.wait(timeout=10),0)
+            finally:
+                if proc.poll() is None:proc.kill()
+        self.assertFalse(out.exists())
+        preset,options,kind=Path(str(out)+'.txt').read_text().splitlines()
+        self.assertEqual((preset,kind),('jade','fusion'))
+        self.assertIn('period=1.5',options)
+        gif=self.dir/'layer.gif'
+        args=[v for opt in options.split(';') for v in ('--'+opt.split('=')[0],opt.split('=')[1])]
+        subprocess.run([sys.executable,str(SRC/'animation.py'),str(src),str(gif),'30','10','100','70',
+                        '--preset',preset,*args,'--fps','12','--frames','18'],check=True,timeout=20)
+        with Image.open(gif) as im:
+            self.assertEqual(sum(i.info['duration'] for i in ImageSequence.Iterator(im)),1500)
+
+    def test_motion_style_roundtrip_and_corruption(self):
+        chosen=dict(self.style,name="动效",mode="fusion")
+        lib={'version':1,'styles':[chosen]}
+        self.assertEqual(studio.store_library(lib),lib)
+        with self.assertRaises(ValueError):
+            studio.store_library(dict(lib,styles=[dict(chosen,mode='extra')]))
+        self.assertEqual(studio.saved_library(),lib)
+
     def test_powerpoint_subprocess_handshake(self):
         src=self.dir/'预览.png'
         out=self.dir/'glass.png'

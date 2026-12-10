@@ -85,6 +85,26 @@ def run(browser,folder):
     page.click('#cancel')
     page.wait_for_selector('#finish:not([hidden])')
     assert other.done.is_set() and other.result is None
+    anim=studio.Editor(bg,rect,"jade",{},loop=1.5)
+    page.goto(anim.start(launch=False))
+    page.wait_for_selector('#apply:enabled')
+    page.select_option('#mode','fusion')
+    page.fill('#gap-value','0.25')
+    page.locator('#gap-value').blur()
+    page.wait_for_selector('#apply:enabled')
+    assert page.is_visible('#transport')
+    assert page.get_attribute('#scrub','max')=='17'
+    page.locator('#scrub').fill('0')
+    assert page.inner_text('#play')=='播放'
+    joined=page.get_attribute('#art','src')
+    page.locator('#scrub').fill('9')
+    assert joined!=page.get_attribute('#art','src')
+    page.click('#play')
+    assert page.inner_text('#play')=='暂停'
+    page.click('#apply')
+    page.wait_for_selector('#finish:not([hidden])')
+    assert anim.result==dict(preset='jade',mode='fusion',options={'period':1.5,'gap':.25},status='applied')
+    print("Chromium passed: split controls, 18 frames, seek, play and hand off for embedding")
     assert not errors,errors
     print("Chromium passed: thumbnails, compare, superseded preview, numeric edit, backing, save, JSON round trip, load, exact PNG apply, cancel")
 

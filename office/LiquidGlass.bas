@@ -102,6 +102,11 @@ Private Function MaterialArgs(ByVal v As String) As String
                     Case "radius": lo = 0: hi = 0.5
                     Case "localbevel", "smooth", "profile": lo = 0: hi = 1
                     Case "light": lo = 0: hi = 360
+                    Case "rest": lo = 0: hi = 0.25
+                    Case "apart": lo = 0: hi = 0.35
+                    Case "bridge": lo = 0: hi = 0.5
+                    Case "gap": lo = 0.02: hi = 0.4
+                    Case "period": lo = 1: hi = 4
                     Case "rimpx": lo = 0: hi = 512
                     Case "readable"
                         lo = 0: hi = 2
@@ -524,12 +529,14 @@ Failed:
     Reject reason & " If PowerPoint interrupted recovery, use Undo."
 End Function
 
-Private Sub ReadStudioResult(ByVal fs As Object, ByVal path As String, ByRef material As String, ByRef custom As String)
+Private Sub ReadStudioResult(ByVal fs As Object, ByVal path As String, ByRef material As String, ByRef custom As String, ByRef kind As String)
     Dim stream As Object, checked As String
     Set stream = fs.OpenTextFile(path & ".txt", 1, False, 0)
     material = LCase$(Trim$(stream.ReadLine))
     custom = LCase$(Trim$(stream.ReadLine))
+    If Not stream.AtEndOfStream Then kind = LCase$(Trim$(stream.ReadLine))
     stream.Close
+    If kind <> "static" And kind <> "fusion" Then Reject "Unknown editor mode."
     If Not IsMaterial(material) Or custom = "" Then Reject "Invalid material returned by the editor."
     checked = MaterialArgs(custom)
 End Sub
@@ -556,7 +563,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     Dim fs As Object, shell As Object, root As String, temp As String, bg As String, output As String, cmd As String
     Dim sw As Double, shgt As Double, renderScale As Double, imgW As Long, imgH As Long
     Dim x As Long, y As Long, w As Long, h As Long, z As Long, i As Long, status As Long
-    Dim f As Long, seconds As Double, savedErr As String, maskPath As String, matArgs As String
+    Dim f As Long, seconds As Double, savedErr As String, maskPath As String, matArgs As String, item As Variant
     Dim maskShape As Shape, optical As Boolean, renderer As String
     On Error GoTo Failed
     Resolve s, frame, sh, plate
@@ -597,11 +604,26 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     sw = ActivePresentation.PageSetup.SlideWidth
     shgt = ActivePresentation.PageSetup.SlideHeight
     If frame.Left < 0 Or frame.Top < 0 Or frame.Left + frame.Width > sw + 0.01 Or frame.Top + frame.Height > shgt + 0.01 Then Err.Raise vbObjectError + 22, , "The selected text box must be inside the slide."
+    If flow Or studio Then
+        seconds = Val(GetSetting(APPNAME, SECTION, "LoopSeconds", "2"))
+        If seconds < 1 Or seconds > 4 Then seconds = 2
+    End If
+    If flow Then
+        If kind = "fusion" Then
+            For Each item In Split(LCase$(custom), ";")
+                If Left$(Trim$(item), 7) = "period=" Then seconds = Val(Mid$(Trim$(item), 8))
+            Next item
+        End If
+        f = Int(seconds * 12 + 0.5)
+    End If
     renderScale = 2.5
     If sw * renderScale > 2400 Then renderScale = 2400 / sw
     If shgt * renderScale > 1600 Then renderScale = 1600 / shgt
     If optical And frame.Width * frame.Height * renderScale * renderScale > 1500000 Then renderScale = Sqr(1500000 / (frame.Width * frame.Height))
-    If flow And frame.Width * frame.Height * renderScale * renderScale > 650000 Then renderScale = Sqr(650000 / (frame.Width * frame.Height))
+    If flow Then
+        If frame.Width * frame.Height * renderScale * renderScale > 600000 Then renderScale = Sqr(600000 / (frame.Width * frame.Height))
+        If frame.Width * frame.Height * renderScale * renderScale * f > 23600000 Then renderScale = Sqr(23600000 / (f * CDbl(frame.Width) * frame.Height))
+    End If
     imgW = CLng(sw * renderScale): imgH = CLng(shgt * renderScale)
     x = CLng(frame.Left * imgW / sw): y = CLng(frame.Top * imgH / shgt)
     w = CLng((frame.Left + frame.Width) * imgW / sw) - x
@@ -675,19 +697,27 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
         cmd = cmd & OptionArg("Blur", "--blur", "auto", 0, 24)
         cmd = cmd & OptionArg("Tint", "--tint", "auto", 0, 0.65)
     End If
+    If studio Then
+        cmd = cmd & " --loop " & Trim$(Str$(seconds))
+        If LCase$(sh.Tags.Item(MODE)) = "fusion" Then cmd = cmd & " --initial-mode fusion"
+    End If
     If flow Then
-        seconds = Val(GetSetting(APPNAME, SECTION, "LoopSeconds", "2"))
-        If seconds < 1 Or seconds > 4 Then seconds = 2
-        f = CLng(seconds * 12)
-        If w * CDbl(h) * f > 24000000 Then f = Int(24000000 / (w * CDbl(h)))
+        If w * CDbl(h) * f > 24000000 Then Reject "Animation too large. Reduce the shape size."
         If f < 8 Then Err.Raise vbObjectError + 24, , "Text box is too large for flow animation."
         cmd = cmd & " --frames " & CStr(f) & " --fps 12"
+        If kind = "fusion" Then cmd = cmd & " --fit-period"
     End If
     Set shell = CreateObject("WScript.Shell")
     status = shell.Run(cmd, 0, True)
-    If studio And status = 0 And Not fs.FileExists(output) Then GoTo CleanUp
+    If studio And status = 0 Then
+        If Not fs.FileExists(output & ".txt") Then GoTo CleanUp
+        ReadStudioResult fs, output, material, custom, kind
+        If kind = "fusion" Then
+            Set RenderOne = RenderOne(s, frame, material, kind, custom, False)
+            GoTo CleanUp
+        End If
+    End If
     If status <> 0 Or Not fs.FileExists(output) Then Reject "Renderer failed (code " & CStr(status) & ")."
-    If studio Then ReadStudioResult fs, output, material, custom
     If fs.GetFile(output).Size = 0 Then Reject "Renderer returned an empty image."
     Set RenderOne = CommitGlass(s, frame, sh, plate, output, material, kind, custom)
 CleanUp:

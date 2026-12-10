@@ -28,6 +28,11 @@ class Material:
     light: float = math.degrees(-2.0) % 360  # clockwise from +x
     rimpx: float = 0.0         # positive values override the short-side ratio
     readable: int = 0          # opt in: 1 = dark text, 2 = light text
+    rest: float = .09          # hold the joined shape at each end of the loop
+    apart: float = .10         # fraction spent fully separated
+    bridge: float = .16        # union smoothing width, relative to short side
+    gap: float = .11           # open space as a fraction of the long side
+    period: float = 2.         # seconds per split / join loop
 
 PRESETS={
  "crystal":Material(),
@@ -46,7 +51,8 @@ PRESETS={
 RANGES={"thickness":(.05,3),"ior":(1,2.4),"bevel":(.035,.5),"roughness":(0,1),
         "density":(0,2),"dispersion":(0,.04),"reflection":(0,1.5),"radius":(0,.5),
         "localbevel":(0,1),"smooth":(0,1),"profile":(0,1),"light":(0,360),
-        "rimpx":(0,512),"readable":(0,2)}
+        "rimpx":(0,512),"readable":(0,2),"rest":(0,.25),"apart":(0,.35),
+        "bridge":(0,.5),"gap":(.02,.4),"period":(1,4)}
 def material(preset="crystal", overrides=None):
     if preset not in PRESETS: raise ValueError("Unknown material preset")
     if overrides is None:overrides={}

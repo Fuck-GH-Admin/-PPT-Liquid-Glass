@@ -95,7 +95,8 @@ def render_request(data,state=None):
         with Image.open(io.BytesIO(raw)) as image:
             mask_image=Image.open(io.BytesIO(mask)) if mask else None
             try:
-                session=Editor(image,rect,preset,opt,mask_image,wps_export=True)
+                session=Editor(image,rect,preset,opt,mask_image,wps_export=True,
+                               initial_mode=data.get("initialMode","static"),loop=data.get("loop",2))
             finally:
                 if mask_image:mask_image.close()
         if state.editor:state.editor.finish()
@@ -118,13 +119,13 @@ def render_request(data,state=None):
         bg=Path(d)/"background.png";out=Path(d)/("glass"+suffix)
         bg.write_bytes(raw)
         if optical:
-            args=opt.copy();frames=args.pop("frames",24);fps=args.pop("fps",12)
+            args=opt.copy();frames=args.pop("frames",None if data["mode"]=="fusion" and "period" in args else 24);fps=args.pop("fps",12)
             maskfile=None
             if mask is not None:
                 maskfile=Path(d)/"mask.png";maskfile.write_bytes(mask)
             if data["mode"]=="fusion":
                 render_fusion(bg,out,rect,preset,args,maskfile,frames,fps,
-                              wps_export=True,keys=data.get("keys"))
+                              wps_export=True,keys=data.get("keys"),fit_period=True)
             else:
                 bounds=render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True)
         else:render(bg,out,rect,preset=preset,**opt)

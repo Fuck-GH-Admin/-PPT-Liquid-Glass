@@ -14,10 +14,25 @@ from materials import PRESETS, RANGES, Surface, gif_timing, material, mask_field
 from morph_bake import ease, smooth_union
 
 
+def motion_keys(m):
+    """Construct a symmetric cycle, omitting coincident keys for zero holds."""
+    start, end = .5 - .5*m.apart, .5 + .5*m.apart
+    keys = [[0,1,0]]
+    if m.rest > 0:
+        keys.append([m.rest,1,0])
+    keys.append([start,0,m.bridge])
+    if end > start:
+        keys.append([end,0,m.bridge])
+    if 1-m.rest < 1:
+        keys.append([1-m.rest,1,0])
+    keys.append([1,1,0])
+    return keys
+
+
 def timeline(keys):
     """A sequence of [time fraction, joined fraction, bridge width / short side]."""
     if keys is None:
-        keys = [[0,1,0],[.09,1,0],[.45,0,.16],[.55,0,.16],[.91,1,0],[1,1,0]]
+        keys = motion_keys(material())
     if not isinstance(keys, list) or not 2 <= len(keys) <= 64:
         raise ValueError("Expected 2 to 64 keyframes")
     prev = -1
@@ -60,9 +75,13 @@ class Fusion:
             return rounded_field(g.xx,g.yy,g.w,g.h,self.radius)
         # Preserve the small axis as much as possible. Flatten the two branches
         # on the long axis, then form one contour before evaluating refraction.
-        scale = .43 + .57 * joined
+        # Keep the outer contour fixed as the requested gap changes. Each
+        # branch moves by a quarter of the gap change and loses twice that
+        # much width. The default 11% gap preserves the original trajectory.
+        shift = .25 * (g.m.gap - .11) * (1-joined)
+        scale = .43 + .57 * joined - 2 * shift
         other = .78 + .22 * joined
-        delta = .27 * (1-joined) * self.span
+        delta = (.27 * (1-joined) + shift) * self.span
         sx, sy = (scale,other) if self.horizontal else (other,scale)
         def branch(sign):
             x = g.xx-g.w*.5 - (sign*delta if self.horizontal else 0)
@@ -88,11 +107,29 @@ class Fusion:
         return g.frame()
 
 
-def bake_layer(bg,rect,m,mask=None,frames=24,fps=12,keys=None):
+def motion_frames(m, fps, rect):
+    """Sample the requested period within the GIF frame and pixel budgets."""
+    if type(fps) is not int or not 4 <= fps <= 30:
+        raise ValueError("Fusion fps must be an integer in 4..30")
+    pixels = rect[2] * rect[3]
+    if min(rect[2:]) < 8:
+        raise ValueError("Fusion rectangle must be at least 8 pixels on each side")
+    # Use the same half-up convention as the timeline preview and the hosts.
+    count = min(int(m.period * fps + .5), 60, 25_000_000 // pixels)
+    if count < 8:
+        raise ValueError("Fusion needs at least 8 frames. Increase fps or reduce the rectangle.")
+    if count < m.period * 4 - .5:
+        raise ValueError("Fusion exceeds the pixel budget at 4 fps. Reduce the rectangle or period.")
+    return count
+
+
+def bake_layer(bg,rect,m,mask=None,frames=None,fps=12,keys=None):
+    if frames is None:
+        frames = motion_frames(m,fps,rect)
     if (type(frames) is not int or not 8<=frames<=60 or type(fps) is not int or
             not 4<=fps<=30 or rect[2]*rect[3]*frames>25_000_000):
         raise ValueError("Invalid fusion size or timing")
-    keys = timeline(keys)
+    keys = timeline(motion_keys(m) if keys is None else keys)
     anim = Fusion(bg,rect,m,mask)
     previous = None
     for i in range(frames):
@@ -104,16 +141,23 @@ def bake_layer(bg,rect,m,mask=None,frames=24,fps=12,keys=None):
 
 
 def render_fusion(background,output,rect,preset="crystal",overrides=None,mask=None,
-                  frames=24,fps=12,*,wps_export=False,keys=None):
+                  frames=None,fps=12,*,wps_export=False,keys=None,fit_period=False):
+    m = material(preset,overrides)
+    # Explicit frame counts retain the original frames/fps contract. A
+    # period selects automatic sampling only when no count was supplied.
+    auto = frames is None and overrides is not None and "period" in overrides
+    if frames is None:
+        frames = motion_frames(m,fps,rect) if auto else 24
     with Image.open(background) as src:
         bg = src.convert("RGB")
     alpha = None
     if mask:
         with Image.open(mask) as img:
             alpha = slide_mask(img,rect,bg.size,wps_export=wps_export)
-    seq = list(bake_layer(bg,rect,material(preset,overrides),alpha,frames,fps,keys))
-    # Distribute GIF centisecond rounding across frames to preserve total duration.
-    timing = gif_timing(frames,fps)
+    seq = list(bake_layer(bg,rect,m,alpha,frames,fps,keys))
+    # Preserve the period even if sampling was capped or rounded.
+    timed = auto or (fit_period and overrides and "period" in overrides)
+    timing = gif_timing(frames,frames/m.period if timed else fps)
     seq[0].save(output,format="GIF",save_all=True,append_images=seq[1:],loop=0,
                 disposal=2,duration=timing,transparency=255,optimize=False)
 
@@ -147,10 +191,11 @@ def host_options(args):
 
 if __name__=="__main__":
     parser=host_parser(__doc__)
-    parser.add_argument("--frames",type=int,default=24)
+    parser.add_argument("--frames",type=int,help="Override period (default 24 frames without a period)")
     parser.add_argument("--fps",type=int,default=12)
+    parser.add_argument("--fit-period",action="store_true",help="Distribute the requested frames over the chosen period")
     parser.add_argument("--keys",type=Path,help="JSON list of [time,joined,bridge] rows")
     args=parser.parse_args()
     keys=json.loads(args.keys.read_text(encoding="utf-8")) if args.keys else None
     render_fusion(args.background,args.output,args.rect,args.preset,host_options(args),
-                  args.mask,args.frames,args.fps,keys=keys)
+                  args.mask,args.frames,args.fps,keys=keys,fit_period=args.fit_period)

@@ -212,6 +212,53 @@ async function studio(){
     assert.equal(m.calls.at(-1).mode,"cancel");assert.equal(s.Shapes.Item(2),g);
     assert.equal(m.alerts.length,2);clean(m);
 }
+async function studioFusion(){
+    const m=mock(),{s,sh,faults,calls}=m;
+    sh.Width=800;sh.Height=400;sh.Type=5;
+    const original=await apply("crystal",false), old=checkGroup(original,sh);
+    const settings={rest:.08,apart:.14,bridge:.3,gap:.2,period:4,light:72};
+    let fault="preview",preview;
+    faults.fetch=d=>{
+        if(d.mode==="editor"){
+            preview=d;
+            return ok({editor:"456",url:"http://127.0.0.1/"});
+        }
+        if(d.mode==="poll"){
+            if(fault==="preview")faults.background="replaced while editing";
+            if(fault==="cancel")return ok({status:"cancelled"});
+            return ok({status:"applied",mode:"fusion",preset:"amber",options:settings});
+        }
+        if(fault==="render")return {ok:false,json:async()=>({error:"fusion failed"})};
+        if(fault==="stale")faults.background="replaced while rendering";
+        return ok({asset:btoa("fusion result"),suffix:".gif"});
+    };
+    const timeout=global.setTimeout;
+    try{
+        global.setTimeout=(fn,ms)=>{assert.equal(ms,600);return timeout(fn,0)};
+        for(const issue of ["preview","render","stale"]){
+            fault=issue;await LGStudio();
+            assert.match(m.alerts.at(-1),issue==="render"?/fusion failed/:/改变/);
+            assert.equal(calls.at(-1).mode,issue==="preview"?"poll":"fusion");
+            assert.equal(s.Shapes.Item(2),original);assert.equal(checkGroup(original,sh),old);
+            assert.equal(value(sh,"PRESET"),"crystal");assert.equal(old.file,"asset 1");
+            delete faults.background;clean(m);
+        }
+        fault=null;await LGStudio();
+        assert.equal(m.alerts.length,3);
+        assert.equal(preview.initialMode,"static");assert.equal(preview.loop,2);
+        assert.equal(preview.options.frames,undefined);assert.equal(preview.options.loop,undefined);
+        const request=calls.at(-1),[, ,w,h]=request.rect;
+        assert.equal(request.mode,"fusion");assert.equal(request.mask,btoa("\x89test MASK"));
+        assert.ok(w<preview.rect[2]);assert.ok(w*h*request.options.frames<=24000000);
+        assert.deepEqual(request.options,{...settings,fps:12,frames:48});
+        assert.equal(checkGroup(s.Shapes.Item(2),sh,true).file,"fusion result");
+        assert.equal(value(sh,"MODE"),"fusion");assert.deepEqual(opts(sh),settings);
+        fault="cancel";await LGStudio();
+        assert.equal(preview.initialMode,"fusion");assert.deepEqual(preview.options,settings);
+        await LGRefresh();assert.equal(calls.at(-1).options.frames,48);
+        assert.equal(m.alerts.length,3);clean(m);
+    }finally{global.setTimeout=timeout}
+}
 async function automatic(){
     const m=mock(),{s,sh}=m;
     const g=await apply("crystal",false);
@@ -239,11 +286,12 @@ async function automatic(){
     for(const [,name] of xml.matchAll(/onAction="(\w+)"/g))assert.equal(typeof global[name],"function",name);
     const extended={...props,localbevel:.6,smooth:.4,profile:.6,light:360,rimpx:512,readable:1};
     assert.deepEqual(readMaterial(serializeMaterial(extended).toUpperCase()),{...extended,color:"#54bb9a"});
-    for(const invalid of [{ior:100},{light:-1},{readable:.5},{smooth:1.5},{rimpx:513}]){
+    for(const invalid of [{ior:100},{light:-1},{readable:.5},{smooth:1.5},{rimpx:513},
+        {rest:.26},{apart:.36},{gap:0},{gap:.41},{bridge:.51},{period:.9},{period:4.1}]){
         assert.throws(()=>serializeMaterial(invalid));
     }
     assert.throws(()=>readMaterial("__proto__=1"));
-    for(const test of [staticLifecycle,animation,legacy,damage,failures,styles,studio,automatic]){
+    for(const test of [staticLifecycle,animation,legacy,damage,failures,styles,studio,studioFusion,automatic]){
         await test();console.log("WPS mock passed - "+test.name);
     }
 })().catch(e=>{console.error(e);process.exitCode=1});

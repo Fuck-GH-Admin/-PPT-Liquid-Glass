@@ -11,7 +11,7 @@ function getApp(){
 }
 function tag(sh,key){return String(sh.Tags.Item(key)||"")}
 // Shared host-independent shape-tag format: key=value;key=value, "preset" for defaults.
-const MAT_RANGES={thickness:[.05,3],ior:[1,2.4],bevel:[.035,.5],roughness:[0,1],density:[0,2],dispersion:[0,.04],reflection:[0,1.5],radius:[0,.5],localbevel:[0,1],smooth:[0,1],profile:[0,1],light:[0,360],rimpx:[0,512],readable:[0,2]};
+const MAT_RANGES={thickness:[.05,3],ior:[1,2.4],bevel:[.035,.5],roughness:[0,1],density:[0,2],dispersion:[0,.04],reflection:[0,1.5],radius:[0,.5],localbevel:[0,1],smooth:[0,1],profile:[0,1],light:[0,360],rimpx:[0,512],readable:[0,2],rest:[0,.25],apart:[0,.35],bridge:[0,.5],gap:[.02,.4],period:[1,4]};
 function serializeMaterial(o){
     if(!o||typeof o!=="object"||Array.isArray(o))throw Error("Invalid material options");
     const entries=[];
@@ -218,7 +218,7 @@ function prepareId(c){
     }
     return c.uid;
 }
-function geometry(c,moving){
+function geometry(c,moving,frames=24){
     const W=Number(c.pres.PageSetup.SlideWidth),H=Number(c.pres.PageSetup.SlideHeight);
     const s=c.target||c.sh;
     for(const shape of [s,c.sh,c.mat].filter(Boolean)){
@@ -229,7 +229,10 @@ function geometry(c,moving){
     }
     const x=Number(s.Left),y=Number(s.Top),w=Number(s.Width),h=Number(s.Height);
     if(![W,H,x,y,w,h].every(Number.isFinite)||Math.min(W,H,w,h)<=0||x<0||y<0||x+w>W+.01||y+h>H+.01)throw Error("形状必须完整位于幻灯片内。");
-    const scale=Math.min(2.5,2400/W,1600/H,Math.sqrt((moving?600000:1500000)/(w*h)));
+    // Keep the requested duration even for a four-second loop on a large
+    // component. Leave room for rounding the four edges to whole pixels.
+    const pixels=moving?Math.min(600000,23600000/frames):1500000;
+    const scale=Math.min(2.5,2400/W,1600/H,Math.sqrt(pixels/(w*h)));
     const iw=Math.round(W*scale),ih=Math.round(H*scale);
     const a=Math.round(x*iw/W),b=Math.round(y*ih/H);
     const rect=[a,b,Math.round((x+w)*iw/W)-a,Math.round((y+h)*ih/H)-b];
@@ -542,7 +545,8 @@ async function edit(cfg,data){
             if(session.cancelled||reply.status==="cancelled")return null;
             if(Date.now()>=deadline)break;
             if(reply.status==="waiting")continue;
-            if(reply.status!=="applied"||!MATERIALS.includes(reply.preset))throw Error("材质面板响应异常。");
+            if(reply.status!=="applied"||!MATERIALS.includes(reply.preset)||
+                ![undefined,"static","fusion"].includes(reply.mode))throw Error("材质面板响应异常。");
             serializeMaterial(reply.options);
             return reply;
         }
@@ -550,30 +554,33 @@ async function edit(cfg,data){
         throw Error("材质面板已超时，请重新打开。");
     }finally{editor=null}
 }
-async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null}={}){
+async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null,recheck=false}={}){
     const {preset,mode}=meta, optical=MATERIALS.includes(preset);
     const moving=mode==="flow"||mode==="fusion", studio=mode==="editor";
     if(!["static","flow","fusion","editor"].includes(mode)||!PRESETS.includes(preset)||(!optical&&(studio||mode==="fusion")))throw Error("无效材质。");
     if(optical)serializeMaterial(meta.options);
     if(!optical&&(Number(c.sh.Type)===5||(Number(c.sh.Type)===1&&![1,5].includes(Number(c.sh.AutoShapeType)))))
         throw Error("请使用琉璃材质库渲染该轮廓。");
-    const g=geometry(c,moving), before=signature(c), t=temporary(c);
+    const frames=moving?Math.round((meta.options.period??options.loop)*12):0;
+    const g=geometry(c,moving,frames), before=signature(c), t=temporary(c);
     try{
         const snapshot=capture(c,t,g,optical&&Number(c.sh.Type)!==17);
         const opt=optical?{...meta.options}:{strength:options.strength};
         if(!optical)for(const key of ["radius","blur","tint"])if(options[key]!==null)opt[key]=options[key];
         if(moving){
             opt.fps=12;
-            opt.frames=Math.max(8,Math.min(Math.round(options.loop*12),Math.floor(24000000/(g.rect[2]*g.rect[3]))));
+            opt.frames=Math.max(8,Math.min(frames,Math.floor(24000000/(g.rect[2]*g.rect[3]))));
         }
         const req={mode,preset,rect:g.rect,options:opt,...snapshot};
+        if(studio){
+            req.loop=options.loop;
+            req.initialMode=tag(c.sh,MODE).toLowerCase()==="fusion"?"fusion":"static";
+        }
         const result=studio?await edit(cfg,req):await post(cfg,req);
         if(!result||(watcher!==null&&autoTimer!==watcher))return null;
-        if(studio)meta={preset:result.preset,options:result.options,mode:"static"};
-        if(!result.asset||result.suffix!==(moving?".gif":".png"))throw Error("未收到有效渲染结果。");
         const live=resolveLive(c,single);
-        if(signature(live)!==before||JSON.stringify(geometry(live,moving))!==JSON.stringify(g))throw Error(stale);
-        if(studio){
+        if(signature(live)!==before||JSON.stringify(geometry(live,moving,frames))!==JSON.stringify(g))throw Error(stale);
+        if(studio||recheck){
             const check=temporary(live);
             try{
                 const current=capture(live,check,g,!!snapshot.mask);
@@ -581,6 +588,15 @@ async function renderOne(c,meta,cfg,{single=true,focus=true,watcher=null}={}){
                     throw Error(stale);
             }finally{cleanTemporary(check)}
         }
+        if(studio){
+            meta={preset:result.preset,options:result.options,mode:result.mode||"static"};
+            if(meta.mode==="fusion"){
+                // The panel returns settings only. Re-export at GIF resolution,
+                // then commit only after the normal render checks succeed.
+                return renderOne(live,meta,cfg,{single,focus,watcher,recheck:true});
+            }
+        }
+        if(!result.asset||result.suffix!==(moving?".gif":".png"))throw Error("未收到有效渲染结果。");
         const path=t.dir+t.sep+"glass"+result.suffix;
         t.fs.writeAsBinaryString(path,atob(result.asset));
         if(!t.fs.Exists(path))throw Error("生成图片未写入。");
@@ -773,7 +789,7 @@ root.LGMaterial=()=>run(()=>{
     if(preset===null)return;
     if(!MATERIALS.includes(preset))throw Error("未知材质。");
     const prior=tag(c.sh,PRESET).toLowerCase()===preset?JSON.stringify(readMaterial(tag(c.sh,MATOPT))):"";
-    const value=root.prompt("输入 JSON 参数（留 {} 使用预设）：thickness 厚度 0.05–3，ior 折射率 1–2.4，bevel 倒角 0.035–0.5，roughness 粗糙度 0–1，color/color2 色彩 #RRGGBB，density 吸收 0–2，dispersion 色散 0–0.04，reflection 反射 0–1.5，radius 文本框圆角 0–0.5，localbevel 局部倒角、smooth 平滑和 profile 折射曲线均为 0–1，light 光向 0–360，rimpx 边缘像素 0–512，readable 衬底 0/1/2。",prior||"{}");
+    const value=root.prompt("输入 JSON 参数（留 {} 使用预设）：thickness 厚度 0.05–3，ior 折射率 1–2.4，bevel 倒角 0.035–0.5，roughness 粗糙度 0–1，color/color2 色彩 #RRGGBB，density 吸收 0–2，dispersion 色散 0–0.04，reflection 反射 0–1.5，radius 文本框圆角 0–0.5，localbevel 局部倒角、smooth 平滑和 profile 折射曲线均为 0–1，light 光向 0–360，rimpx 边缘像素 0–512，readable 衬底 0/1/2。动画 rest 首尾停留 0–0.25、apart 分开停留 0–0.35、bridge 融合桥宽 0–0.5、gap 分离间隙 0.02–0.4、period 周期 1–4 秒。",prior||"{}");
     if(value===null)return;
     const opts=JSON.parse(value);
     if(!opts||typeof opts!=="object"||Array.isArray(opts))throw Error("请输入 JSON 对象。");

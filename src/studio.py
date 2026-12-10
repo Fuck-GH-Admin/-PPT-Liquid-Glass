@@ -61,7 +61,12 @@ def validate_library(obj):
         name=row.get("name") if isinstance(row,dict) else None
         if not isinstance(name,str) or not 1<=len(name.strip())<=40 or name.strip() in clean:
             raise ValueError("样式名称需要 1 至 40 个字符且不重复")
-        clean[name.strip()]=validate_style(row)
+        style=validate_style(row)
+        if row.get("mode","static") not in ("static","fusion"):
+            raise ValueError("未知样式类型")
+        if row.get("mode")=="fusion":
+            style["mode"]="fusion"
+        clean[name.strip()]=style
     return {"version":1,"styles":[dict(name=n,**v) for n,v in clean.items()]}
 
 
@@ -104,7 +109,7 @@ def thumbnails():
 
 class Editor:
     """One bounded, in-memory document snapshot. No arbitrary file paths via HTTP."""
-    def __init__(self,bg,rect,preset,options,mask=None,*,wps_export=False):
+    def __init__(self,bg,rect,preset,options,mask=None,*,wps_export=False,initial_mode="static",loop=2):
         if (len(rect)!=4 or any(type(k)!=int for k in rect) or
                 bg.width*bg.height>4_000_000):
             raise ValueError("无效的预览区域")
@@ -112,6 +117,10 @@ class Editor:
         if min(x,y)<0 or min(w,h)<8 or x+w>bg.width or y+h>bg.height or w*h>1_600_000:
             raise ValueError("选区超出可预览范围")
         self.initial=validate_style({"preset":preset,"options":options})
+        if initial_mode not in ("static","fusion") or type(loop) not in (int,float) or not 1<=loop<=4:
+            raise ValueError("无效的动效参数")
+        self.loop=loop
+        self.initial["mode"]=initial_mode
         self.bg=bg.convert("RGB")
         self.rect=tuple(rect)
         self.mask=slide_mask(mask,rect,bg.size,wps_export=wps_export) if mask is not None else None
@@ -125,9 +134,9 @@ class Editor:
         self.result=None
         self.server=None
 
-    def _view(self):
+    def _view(self,max_w=820,max_h=500,pixels=250000):
         x,y,w,h=self.rect
-        scale=max(8/min(w,h), min(1,820/w,500/h, (250000/(w*h))**.5))
+        scale=max(8/min(w,h), min(1,max_w/w,max_h/h, (pixels/(w*h))**.5))
         scale=min(1,scale)
         # Scale page and shape endpoints consistently and retain actual mask coverage.
         if scale==1:
@@ -145,7 +154,7 @@ class Editor:
         except (ValueError, OSError):
             library={"version":1,"styles":[]}
             notice="本地样式库无法读取，请先检查 styles-v1.json。"
-        return {"initial":self.initial,"presets":{k:asdict(v) for k,v in PRESETS.items()},
+        return {"initial":self.initial,"loop":self.loop,"presets":{k:asdict(v) for k,v in PRESETS.items()},
                 "ranges":RANGES,"library":library,"thumbs":thumbnails(),
                 "masked":self.mask is not None,"size":self.rect[2:],"notice":notice}
 
@@ -166,6 +175,37 @@ class Editor:
         crop.paste(frame,(x-x0,y-y0),frame)
         return {"asset":encode(crop),"before":before,"scale":scale}
 
+    def motion(self,style):
+        from animation import Fusion, motion_keys, at
+        s=validate_style(style)
+        options=s["options"].copy()
+        bg,rect,alpha,scale=self._view(400,260,54000)
+        if options.get("rimpx",0)>0:
+            options["rimpx"]*=scale
+        options.setdefault("period",self.loop)
+        m=material(s["preset"],options)
+        scene=Fusion(bg,rect,m,alpha)
+        keys=motion_keys(m)
+        x,y,w,h=rect
+        pad=max(8,round(.16*min(w,h)))
+        x0,y0=max(0,x-pad),max(0,y-pad)
+        crop=bg.crop((x0,y0,min(bg.width,x+w+pad),min(bg.height,y+h+pad)))
+        count=int(m.period*12+.5)
+        assets=[]
+        # Paused keyframes and symmetric branches share the same exact image.
+        memo={}
+        for i in range(count):
+            if self.done.is_set():
+                raise ValueError("预览已取消")
+            k=tuple(round(v,8) for v in at(keys,i/count))
+            if k not in memo:
+                layer=scene.frame(*k)
+                view=crop.copy()
+                view.paste(layer,(x-x0,y-y0),layer)
+                memo[k]=encode(view)
+            assets.append(memo[k])
+        return {"frames":assets,"period":round(100*m.period)/100,"before":encode(crop),"scale":scale}
+
     def finish(self,result=None):
         with self.lock:
             if self.done.is_set():return False
@@ -182,11 +222,21 @@ class Editor:
             if self.done.is_set():raise ValueError("本次编辑已结束")
             if op=="init":return self.metadata()
             if op=="save":return store_library(payload)
-            if op=="preview":return self.image(payload,True)
-            if op=="apply":
+            if op in ("preview","apply"):
                 s=validate_style(payload)
-                out=self.image(s)
-                if not self.finish(dict(s,asset=encode(out),suffix=".png",status="applied")):
+                mode=payload.get("mode","static")
+                if mode not in ("static","fusion"):
+                    raise ValueError("无效的预览模式")
+                if mode=="fusion":
+                    s["options"].setdefault("period",self.loop)
+                    s=validate_style(s)
+                if op=="preview":
+                    return self.motion(s) if mode=="fusion" else self.image(s,True)
+                # The host recaptures the slide at its animation-specific resolution.
+                result=dict(s,status="applied",mode=mode)
+                if mode=="static":
+                    result.update(asset=encode(self.image(s)),suffix=".png")
+                if not self.finish(result):
                     raise ValueError("本次编辑已取消")
                 return {"status":"applied"}
         raise ValueError("未知操作")
@@ -260,6 +310,8 @@ class Editor:
 def main():
     parser=host_parser(__doc__)
     parser.add_argument("--no-browser",action="store_true",help="Print the local URL without launching a browser")
+    parser.add_argument("--initial-mode",choices=["static","fusion"],default="static")
+    parser.add_argument("--loop",type=float,default=2)
     args=parser.parse_args()
     if args.output.exists() or Path(str(args.output)+".txt").exists():
         parser.error("Choose a new output filename")
@@ -269,13 +321,17 @@ def main():
     if args.mask:
         with Image.open(args.mask) as src:
             alpha=src.copy()
-    editor=Editor(bg,args.rect,args.preset,host_options(args),alpha)
+    editor=Editor(bg,args.rect,args.preset,host_options(args),alpha,initial_mode=args.initial_mode,loop=args.loop)
     print(editor.start(launch=not args.no_browser),flush=True)
     editor.done.wait()
     if editor.result:
         s=editor.result
-        Path(str(args.output)+".txt").write_bytes((s['preset']+"\r\n"+tag(s['options'])+"\r\n").encode("ascii"))
-        args.output.write_bytes(base64.b64decode(s["asset"]))
+        fields=[s["preset"],tag(s["options"])]
+        if s["mode"]=="fusion":
+            fields.append("fusion")
+        else:
+            args.output.write_bytes(base64.b64decode(s["asset"]))
+        Path(str(args.output)+".txt").write_bytes(("\r\n".join(fields)+"\r\n").encode("ascii"))
     # Keep the CLI alive until the browser receives the reply on either path.
     editor.acknowledged.wait(1)
 
