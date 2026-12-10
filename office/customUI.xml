@@ -2,22 +2,50 @@
 <customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃材质">
-      <button id="lgCrystal" label="水晶玻璃" size="large" onAction="LGCrystal"/>
-      <button id="lgMaterial" label="琉璃材质库" size="large" onAction="LGMaterial"/>
-      <button id="lgClear" label="透明玻璃" size="large" onAction="LGClear" screentip="从底层内容渲染透明玻璃"/>
+      <button id="lgStudio" label="材质工作台" size="large" onAction="LGStudio" screentip="用所选形状和真实底图预览，确认后再应用"/>
+      <button id="lgCrystal" label="水晶玻璃" onAction="LGCrystal"/>
+      <menu id="lgQuick" label="琉璃预设" screentip="可多选形状，每个形状独立组合">
+        <button id="lgCrystalPreset" label="水晶" tag="crystal" onAction="LGQuickPreset"/>
+        <button id="lgThin" label="薄玻璃" tag="thin" onAction="LGQuickPreset"/>
+        <button id="lgThick" label="厚玻璃" tag="thick" onAction="LGQuickPreset"/>
+        <button id="lgDiamond" label="钻石" tag="diamond" onAction="LGQuickPreset"/>
+        <button id="lgAmber" label="琥珀" tag="amber" onAction="LGQuickPreset"/>
+        <button id="lgJade" label="翡翠" tag="jade" onAction="LGQuickPreset"/>
+        <button id="lgAmethyst" label="紫水晶" tag="amethyst" onAction="LGQuickPreset"/>
+        <button id="lgAqua" label="海蓝宝石" tag="aquamarine" onAction="LGQuickPreset"/>
+        <button id="lgRose" label="玫瑰" tag="rose" onAction="LGQuickPreset"/>
+        <button id="lgAurora" label="极光" tag="aurora" onAction="LGQuickPreset"/>
+        <button id="lgSmoke" label="烟晶" tag="smoke" onAction="LGQuickPreset"/>
+        <button id="lgSatin" label="缎面" tag="satin" onAction="LGQuickPreset"/>
+      </menu>
+      <button id="lgMaterial" label="手动参数" onAction="LGMaterial"/>
+      <button id="lgClear" label="透明玻璃" onAction="LGClear"/>
       <button id="lgFrost" label="磨砂玻璃" onAction="LGFrost"/>
       <button id="lgBlue" label="科技蓝玻璃" onAction="LGBlue"/>
-      <button id="lgFlow" label="流动玻璃" size="large" onAction="LGFlow" screentip="嵌入循环折射动画"/>
     </group>
-    <group id="lgAnimation" label="原生动画">
+    <group id="lgTools" label="样式工具">
+      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按首字颜色加浅衬或深衬，再点关闭。普通形状与经典玻璃将切换为水晶。"/>
+      <button id="lgCopyStyle" label="复制材质" onAction="LGCopyStyle"/>
+      <button id="lgPasteStyle" label="粘贴材质" onAction="LGPasteStyle" screentip="按每个目标的位置和轮廓重新渲染，可多选"/>
+      <button id="lgStylePage" label="套用到本页玻璃" onAction="LGStylePage" screentip="只更新当前页已应用玻璃的组件"/>
+    </group>
+    <group id="lgLoop" label="循环动图">
+      <button id="lgFlow" label="流动玻璃" onAction="LGFlow" screentip="嵌入循环折射动画"/>
+      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="用当前琉璃材质生成循环动图，未设置材质时使用水晶"/>
+    </group>
+    <group id="lgAnimation" label="整组动画">
       <button id="lgFade" label="淡入" onAction="LGFade"/>
       <button id="lgZoom" label="缩放入场" onAction="LGZoom"/>
       <button id="lgShimmer" label="呼吸缩放" onAction="LGShimmer"/>
     </group>
-    <group id="lgControl" label="参数与维护">
-      <button id="lgSettings" label="材质参数" onAction="LGSettings"/>
-      <button id="lgRefresh" label="刷新底图" onAction="LGRefresh"/>
-      <button id="lgRemove" label="移除玻璃" onAction="LGRemove"/>
+    <group id="lgUpdate" label="刷新底图">
+      <button id="lgRefresh" label="刷新所选" onAction="LGRefresh"/>
+      <button id="lgRefreshPage" label="刷新当前页" onAction="LGRefreshPage" screentip="按层级从下到上重新渲染"/>
+      <button id="lgRefreshAll" label="刷新全部页" onAction="LGRefreshAll" screentip="逐页刷新，耗时取决于页数和动图数量"/>
+    </group>
+    <group id="lgControl" label="维护">
+      <button id="lgSettings" label="渲染设置" onAction="LGSettings"/>
+      <button id="lgRemove" label="移除玻璃" onAction="LGRemove" screentip="保留源形状和文字，恢复原填充和线条可见性"/>
     </group>
   </tab></tabs></ribbon>
 </customUI>

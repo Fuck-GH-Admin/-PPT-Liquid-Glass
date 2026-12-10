@@ -1,0 +1,45 @@
+name: LIULI renderer and editor
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'office/**'
+      - 'wps/**'
+      - 'tests/*.py'
+      - 'tests/*.js'
+      - 'install.ps1'
+      - 'requirements.txt'
+      - '.github/workflows/liuli-regression.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the exact public commit with Git format negotiation
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          git clone --depth=1 --no-checkout https://github.com/Fuck-GH-Admin/-PPT-Liquid-Glass.git .
+          git cat-file -e "$REVISION^{commit}" || git fetch --depth=1 origin "$REVISION"
+          git checkout --detach "$REVISION"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+      - name: Prepare Python
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Render, package and test the WPS adapter with simulated shapes
+        run: |
+          python3 -m unittest discover -s tests -v
+          node tests/test_wps.js
+          node tests/test_wps_bridge.js
+      - name: Drive the real editor with the runner's browser
+        run: |
+          python3 -m pip install playwright
+          export LG_CHROME="$(command -v google-chrome)"
+          test -x "$LG_CHROME"
+          python3 tests/check_studio_browser.py

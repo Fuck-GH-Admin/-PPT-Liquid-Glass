@@ -1,30 +1,63 @@
-# WPS 演示 Linux / Windows 适配器 · v0.2-dev
+# WPS 演示适配器 · 原生组合开发版
 
-使用 WPS 桌面 JS 加载项，而不是 VBA。Python 渲染核心与 PowerPoint 加载项共用；通过本机 HTTP 接口传递 PNG，返回渲染结果。仅回环地址、有随机会话令牌、限制请求尺寸；不读取任意路径，不向公网提供服务，不上传演示文稿。
+WPS 桌面 JS 加载项与 PowerPoint VBA 加载项共用 Python 渲染器。渲染器在本机接收当前页底图、选区坐标和可选轮廓蒙版，返回 PNG 或循环 GIF。成品用原生组合保存，原来的文字仍能编辑。放映时使用嵌入素材，移动后需要重新采样底图。
 
-## Linux 开发安装
+## 开发安装
 
-要求：支持 JS 加载项的 WPS 演示、Node.js、Python 3.10+，在普通用户账户执行；不要在服务器上运行 WPS GUI。
-1. 将项目下载到本地。创建独立虚拟环境：
+需要支持 JS 加载项的 WPS 演示、Node.js 和 Python 3.10 以上。下面的命令用于 Linux 桌面，Windows 可使用相同的加载项和桥接协议，虚拟环境解释器改用 `.venv\Scripts\python.exe`。
+
+1. 在仓库根目录安装渲染依赖。
+
+   ```bash
    python3 -m venv .venv
    .venv/bin/python -m pip install -r requirements.txt
-2. 使用官方 wpsjs 工具生成演示（wpp）、无前端框架的项目，例如 liquid-glass-wpp：
+   ```
+
+2. 在工作目录用官方脚手架创建演示项目，选 `wpp`、无框架。保留脚手架的打包配置，把本目录的 `ribbon.xml` 放到它的功能区文件位置，确保加载项入口实际执行本目录的 `main.js`。如果生成项目从 `js/` 引用脚本，按该引用放置文件。
+
+   ```bash
    npm install -g wpsjs
    wpsjs create liquid-glass-wpp
-   选择演示、无框架。复制本目录 main.js 和 ribbon.xml 到生成项目对应文件，保留官方脚手架 package.json 与生成机制；如脚手架将回调放在 js/ 下，以其实际入口为准。
-3. 在原项目目录启动本地渲染服务，将配置写到刚生成的加载项目录：
+   ```
+
+3. 回到仓库根目录，启动桥接服务。将示例中的路径换为**加载项入口 HTML 的同级静态目录**。即使主脚本在 `js/` 下，首次渲染也按入口页面的 `document.baseURI` 解析配置文件地址。若使用构建工具，确保该目录的文件能按原名由调试服务提供。
+
+   ```bash
    .venv/bin/python src/bridge.py --config /完整路径/liquid-glass-wpp/liquidglass-local.js
-   请勿提交/公开 liquidglass-local.js；每次启动生成新令牌。开发服务只在本机使用，避免暴露至局域网。
-4. 另一个终端进入加载项脚手架，运行 wpsjs debug。加载项页面必须使用 http://127.0.0.1:端口 或 http://localhost:端口。不要使用公网域名；关闭后端后插件停止渲染。
-5. 用 WPS 演示打开副本，选择普通未旋转的文本框，使用“液态玻璃”功能区。检查透明、磨砂、科技蓝、流动 GIF、刷新、移除、原生动画。Windows 同样可使用 WPS JS 方案。
+   ```
 
-官方加载项教程：https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/wps-integration-mode/wps-addin-development/generate-the-first-wps-addin
-官方部署说明：https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/wps-integration-mode/wps-addin-development/wps-addin-development-instructions
+4. 另开终端，在脚手架项目中执行 `wpsjs debug`。使用 `http://127.0.0.1:端口` 或 `http://localhost:端口` 的本机页面。打开演示文稿副本，选一个完整位于页面内、无旋转或翻转的文本框，点击“液态玻璃 → 水晶玻璃”。
+5. 在选择窗格检查生成的组。每个组含两个成员，原文字在上、材质在下。拖动、缩放后点“刷新底图”，再试组内编辑文字、移除、撤销、保存重开和放映。
 
-## 状态与边界
+桥接服务每次启动会重新生成 `liquidglass-local.js`。首个渲染操作按入口页相对路径加载该脚本，并读取 `window.LG_CONFIG`。桥接服务重启后需重载加载项。若上次强制退出留下配置，先确认旧服务已退出，再清除这份本地生成文件。配置含本次服务的令牌，请勿提交、打包或共享。调试服务器只应供本机使用。
 
-已在 Linux WPS 演示 12.1.2.29183 通过开发加载、矩形透明玻璃、椭圆水晶玻璃、刷新、GIF 嵌入、配对淡入和移除验收。加载项以源码形式提供，正式发布使用 WPS 的 publish 流程。
+[官方加载项教程](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/wps-integration-mode/wps-addin-development/generate-the-first-wps-addin) · [部署说明](https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/wps-integration-mode/wps-addin-development/wps-addin-development-instructions)
 
-适配器使用 Slide.Duplicate、Slide.Export、Shapes.AddPicture、Sequence.AddEffect 和 FileSystem.ReadFileAsArrayBuffer 等接口。等待渲染时请保留当前选区和幻灯片内容。移动对象或更换背景后请手动刷新。
+## 主要操作
 
-若上一次渲染服务被强制退出而遗留 liquidglass-local.js，请确认旧服务已退出，再删除该本地生成的配置文件后重启。不要将配置文件发布到共享网络。
+| 操作 | 行为 |
+| --- | --- |
+| 琉璃材质库、自定义参数 | 12 个预设可直接点击，也可输入 JSON。闭合异形通过复制页单独导出轮廓。 |
+| 材质编辑器 | 在本机浏览器预览，应用时生成静态 PNG。浏览器未自动打开时可再点一次复制地址。关闭标签页后可在功能区点“取消编辑”。会话最长 15 分钟。应用前会复核选区、底图与蒙版，内容变化时保留原件。 |
+| 文字可读性 | 主动点击后按首字颜色选择浅衬或深衬，再点关闭。无法识别时可手动选。普通对象和旧式透明、磨砂、科技蓝材质会采用水晶预设。文字颜色本身不改。 |
+| 复制样式、套用到选区、套用到本页玻璃 | 复制当前预设、模式与光学参数。按层级从下往上应用，每个对象各成一组。页级套用只处理已有玻璃。批处理遇错会报告已完成数量并暂停。 |
+| 刷新底图、刷新本页 | 单组或组内任一成员均可选。页面刷新先处理下层，避免上层取到下层的旧画面。 |
+| 自动刷新开关 | 默认关闭。开启后每 600 毫秒检查当前编辑页，检测到变化后等待下一次采样稳定再刷新静态组。可利用本次会话记录的采样范围过滤远处变化。更换同尺寸图片、修改母版、切页期间的变动或 GIF 更新，请手动刷新。 |
+| 流动玻璃、分裂与融合 | 生成嵌入式循环 GIF，文字留在上层。分裂与融合使用当前光学材质和实际轮廓，在组件范围内播放。切换到静态预设可结束循环。 |
+| 淡入、缩放入场、呼吸缩放 | 对原生组添加动画。静态换图保留组和动画。GIF 换图、切换动静模式、移除需要拆组。遇到相关动画时会中止，避免丢失时间线目标。 |
+| 移除玻璃 | 保留源形状、文字和位置，还原原填充与线条可见性。旧版图片和源对象按当前页唯一归属配对，首次成功刷新后迁移为原生组。 |
+
+复制组后，首次写入时检查实例标记冲突，避免修改原件。嵌套组、手动拆散、丢失成员、层序错乱或旧版归属不明确时请先撤销相关操作。宿主不允许恢复原组时应立即撤销。
+
+## 验证状态
+
+旧版适配器已在 Linux WPS 演示 **12.1.2.29183** 通过开发加载、矩形透明玻璃、椭圆水晶玻璃、刷新、GIF 嵌入、配对淡入和移除验收。旧版实机记录仅涵盖当时的独立图层实现。
+
+本轮在模拟 WPS 对象模型上测试组合、组内换图、复制、旧版迁移、异常回退、编辑器、样式、页刷新和停稳刷新。第二项测试还会启动真实临时 HTTP 服务，验证异形 PNG、缓存、编辑应用、文字衬底和融合 GIF。需 Node.js 18 以上，在仓库根目录执行。
+
+```bash
+node tests/test_wps.js
+LG_PYTHON=.venv/bin/python node tests/test_wps_bridge.js
+```
+
+本轮尚未在 WPS 桌面复测。特别需要核对 `Shapes.Range().Group()`、`GroupItems`、`Fill.UserPicture`、拆组重组、组级时间线、撤销、跨端保存重开和 GIF 放映。

@@ -1,92 +1,249 @@
-/* Mocked host integration: real JS control logic, simulated WPS objects. */
+/* Real adapter logic with a simulated WPS host. No installed desktop required. */
+"use strict";
 const assert=require("node:assert/strict");
-const {apply,native,geometry,serializeMaterial,readMaterial}=require("../wps/main.js");
-function mock({arrayBuffer=true,returnsSlideRange=true}={}){
-    let id=1, current, files=new Map(), alerts=[], effects=[], clones=0,maskExports=0;
-    const tagset=()=>{let m=new Map();return {Item:k=>m.get(k)||"",Add:(k,v)=>m.set(k,v),Delete:k=>m.delete(k)}};
-    function slide(){
-        let arr=[];
-        const s={SlideID:21,SlideIndex:1,Background:{Fill:{Solid(){},ForeColor:{RGB:0}}},Delete(){clones--},Export(path){
-            if(path.endsWith("mask.png")){
-                assert.equal(this.Shapes.Count,1);assert.equal(this.FollowMasterBackground,0);assert.equal(this.DisplayMasterShapes,0);
-                const shape=this.Shapes.Item(1);assert.equal(shape.Fill.ForeColor.RGB,16777215);assert.equal(shape.Line.Visible,0);
-                assert.equal(shape.TextFrame.TextRange.Text,"");maskExports++;files.set(path,"\x89test MASK");
-            }else files.set(path,"\x89test PNG");
-        }};
-        s.Shapes={get Count(){return arr.length},Item:i=>arr[i-1],AddPicture:(p,l,save,x,y,w,h)=>add(13,x,y,w,h)};
-        function add(type,x,y,w,h){
-            let o={Id:id++,Type:type,AutoShapeType:1,HasTextFrame:-1,Rotation:0,Left:x,Top:y,Width:w,Height:h,Fill:{Visible:-1,Solid(){},ForeColor:{RGB:1}},Line:{Visible:-1},TextFrame:{TextRange:{Text:"original"}},Shadow:{},ThreeD:{},Glow:{},SoftEdge:{},Reflection:{},Tags:tagset(),get ZOrderPosition(){return arr.indexOf(o)+1},Delete(){arr.splice(arr.indexOf(o),1)},ZOrder(n){assert.equal(n,3);let i=arr.indexOf(o);if(i>0){arr[i]=arr[i-1];arr[i-1]=o}},Select(){current=o}};
-            arr.push(o);return o;
+const fs=require("node:fs");
+const {mock}=require("./wps_mock");
+const {apply,native,selection,serializeMaterial,readMaterial,groupMembers,autoTick,batch,removeGlass}=require("../wps/main.js");
+const ok=data=>({ok:true,json:async()=>data});
+const clean=m=>{assert.equal(m.clones,0);assert.equal(m.files.size,0)};
+const props={thickness:1.2,ior:1.55,color:"#54BB9A"};
+const value=(s,k)=>s.Tags.Item("LG_"+k);
+const opts=s=>readMaterial(value(s,"MATERIAL_OPTIONS"));
+function checkGroup(g,source,moving=false){
+    const {mat,sh,uid}=groupMembers(g);
+    assert.equal(sh,source);
+    assert.match(uid,/^[0-9A-F]{32}$/);
+    assert.equal(mat.Type,moving?13:1);
+    assert.equal(g.Type,6);assert.equal(g.GroupItems.Count,2);
+    assert.equal(g.GroupItems.Item(1),mat);assert.equal(g.GroupItems.Item(2),sh);
+    assert.deepEqual([g,mat,sh].map(s=>value(s,"ROLE")),["GROUP","MATERIAL","SOURCE"]);
+    for(const obj of [g,mat,sh]){
+        assert.equal(value(obj,"INSTANCE"),uid);
+        assert.equal(value(obj,"VERSION"),"1");
+    }
+    assert.equal(sh.Fill.Visible,0);assert.equal(sh.Line.Visible,0);
+    return mat;
+}
+async function staticLifecycle(){
+    const m=mock(),{sh,s}=m;
+    const top=s.add(17,200,30,150,40);
+    sh.Line.Visible=0;
+    const g=await apply("clear",false), mat=checkGroup(g,sh);
+    assert.equal(s.Shapes.Count,3);assert.equal(s.Shapes.Item(3),top);
+    assert.equal(s.Shapes.Item(2),g);assert.equal(m.selected[0],g);
+    sh.TextFrame.TextRange.Text="editable";sh.Select();
+    assert.equal(selection().target,g);
+    assert.equal(await apply("amber",false,props),g);
+    assert.equal(value(sh,"MATERIAL_OPTIONS"),"thickness=1.2;ior=1.55;color=#54bb9a");
+    assert.equal(checkGroup(g,sh),mat);assert.equal(mat.file,"asset 2");
+    mat.Select();g.Left+=40;g.Width+=30;
+    await LGRefresh();
+    assert.equal(mat.file,"asset 3");assert.equal(m.calls[2].rect[0],350);
+    assert.equal(m.calls[2].rect[2],825);
+    assert.equal(sh.TextFrame.TextRange.Text,"editable");
+    await LGRemove();assert.equal(s.Shapes.Count,3);assert.equal(s.Shapes.Item(2),sh);
+    assert.equal(sh.Fill.Visible,-1);assert.equal(sh.Line.Visible,0);assert.equal(sh.Tags.map.size,0);
+    assert.deepEqual(m.alerts,[]);clean(m);
+}
+async function animation(){
+    const m=mock(),{s,sh}=m;
+    const flow=await apply("blue",true);
+    checkGroup(flow,sh,true);assert.equal(value(sh,"MODE"),"flow");
+    const g=await apply("crystal",false);
+    const mat=checkGroup(g,sh);
+    mat.Select();
+    native(48);
+    assert.deepEqual(m.effects.map(e=>[e.Shape.Id,e.kind,e.trigger]),[[g.Id,48,1]]);
+    assert.equal(await apply("amber",false),g);assert.equal(checkGroup(g,sh),mat);
+    await assert.rejects(()=>apply("blue",true),/动画/);
+    assert.throws(()=>removeGlass(),/动画/);
+    assert.equal(s.Shapes.Item(2),g);checkGroup(g,sh);
+    m.effects[0].Delete();
+    await LGRemove();sh.Type=5;
+    await apply("aurora",false,{color:"#c7a0e5",smooth:.6});
+    assert.equal(m.maskExports,1);assert.equal(sh.TextFrame.TextRange.Text,"original");
+    await LGFusion();
+    const fused=s.Shapes.Item(2);checkGroup(fused,sh,true);
+    assert.equal(value(sh,"MODE"),"fusion");
+    assert.equal(m.calls.at(-1).mode,"fusion");
+    assert.equal(m.calls.at(-1).mask,btoa("\x89test MASK"));
+    assert.equal(m.calls.at(-1).options.smooth,.6);
+    assert.equal(m.calls.at(-1).options.fps,12);
+    await LGRefresh();
+    assert.equal(m.calls.at(-1).mode,"fusion");assert.equal(m.maskExports,3);
+    assert.equal(sh.Fill.ForeColor.RGB,1);assert.equal(sh.TextFrame.TextRange.Text,"original");
+    await LGCrystal();checkGroup(s.Shapes.Item(2),sh);
+    assert.equal(s.Shapes.Count,2);assert.deepEqual(m.alerts,[]);clean(m);
+}
+async function legacy(){
+    const m=mock({arrayBuffer:false,returnsSlideRange:false}),{s,sh}=m;
+    const layer=s.add(13,100,100,300,150);layer.ZOrder(3);
+    layer.Tags.Add("LG_OWNER",String(sh.Id));
+    sh.Tags.Add("LG_MODE","STATIC");sh.Tags.Add("LG_PRESET","BLUE");
+    sh.Tags.Add("LG_ORIGINAL_FILL_VISIBLE","-1");sh.Tags.Add("LG_ORIGINAL_LINE_VISIBLE","-1");
+    sh.Fill.Visible=0;sh.Line.Visible=0;
+    layer.Tags.Delete("LG_OWNER");
+    assert.throws(selection,/归属/);
+    layer.Tags.Add("LG_OWNER",String(sh.Id));
+    await LGRefresh();
+    assert.equal(m.calls[0].preset,"blue");assert.deepEqual(m.snapshots[0],[13]);
+    assert.equal(s.Shapes.Count,2);checkGroup(s.Shapes.Item(2),sh);
+    await LGRemove();assert.equal(sh.Fill.Visible,-1);assert.equal(sh.Line.Visible,-1);
+    assert.deepEqual(m.alerts,[]);clean(m);
+}
+async function damage(){
+    const m=mock(),{s,sh}=m;
+    const g=await apply("clear",false),mat=checkGroup(g,sh);
+    const copy=s.paste(g);copy.Select();
+    const uid=value(g,"INSTANCE");assert.equal(value(copy,"INSTANCE"),uid);
+    await LGRefresh();
+    assert.notEqual(groupMembers(copy).uid,uid);assert.equal(groupMembers(g).uid,uid);
+    assert.equal(mat.file,"asset 1");assert.equal(copy.GroupItems.Item(1).file,"asset 2");
+    const child=copy.members.pop();
+    assert.throws(selection,/拆散/);assert.throws(removeGlass,/拆散/);
+    copy.members.push(child);
+    copy.members.reverse();assert.throws(selection,/拆散/);copy.members.reverse();
+    child.Tags.Add("LG_INSTANCE","BAD");assert.throws(selection,/拆散/);
+    g.Ungroup();sh.Select();
+    await assert.rejects(()=>apply("clear",false),/拆散/);
+    mat.Select();assert.throws(removeGlass,/拆散/);
+    assert.equal(s.Shapes.Count,4);assert.equal(m.calls.length,2);clean(m);
+}
+async function failures(){
+    const m=mock(),{s,sh,faults}=m;
+    faults.fetch=()=>({ok:false,json:async()=>({error:"mock render failed"})});
+    await assert.rejects(()=>apply("clear",false),/mock render failed/);
+    delete faults.fetch;
+    for(const key of ["group","fakeGroup","fill"]){
+        faults[key]=1;
+        await assert.rejects(()=>apply("crystal",false));
+        delete faults[key];
+        assert.equal(s.Shapes.Count,2);assert.equal(sh.Tags.map.size,0);
+        assert.equal(sh.Fill.Visible,-1);clean(m);
+    }
+    faults.missingResult=true;
+    const g=await apply("jade",false),mat=checkGroup(g,sh);
+    const asset=mat.file;
+    faults.fill=1;
+    await assert.rejects(()=>apply("rose",false),/fill failed/);
+    assert.equal(value(sh,"PRESET"),"jade");assert.equal(mat.file,asset);
+    delete faults.fill;
+    faults.noUnpack=true;
+    assert.throws(removeGlass,/没有完成拆组/);
+    assert.equal(checkGroup(g,sh),mat);assert.equal(s.Shapes.Count,2);
+    delete faults.noUnpack;
+    faults.ungroup=1;
+    await assert.rejects(()=>apply("blue",true),/ungroup failed/);
+    assert.equal(checkGroup(g,sh),mat);assert.equal(s.Shapes.Count,2);
+    delete faults.ungroup;
+    faults.group=1;
+    await assert.rejects(()=>apply("blue",true),/group failed/);
+    assert.equal(s.Shapes.Count,2);assert.equal(checkGroup(s.Shapes.Item(2),sh),mat);
+    assert.equal(value(sh,"PRESET"),"jade");assert.equal(mat.file,asset);
+    faults.delete=mat;
+    assert.throws(removeGlass,/delete failed/);assert.equal(s.Shapes.Count,2);
+    assert.equal(checkGroup(s.Shapes.Item(2),sh),mat);
+    delete faults.delete;
+    faults.fetch=d=>{m.bg.Left++;return ok({asset:btoa("stale"),suffix:".png"})};
+    await assert.rejects(()=>apply("clear",false),/改变/);
+    assert.equal(mat.file,asset);clean(m);
+}
+async function styles(){
+    const m=mock(),{s,sh}=m;
+    const g=await apply("amber",false,props);
+    const a=s.add(17,230,170,300,110), b=s.add(17,310,100,220,300);
+    await LGCopyStyle();b.Select();a.Select(0);
+    await LGPasteStyle();
+    assert.equal(s.Shapes.Count,4);
+    assert.deepEqual(m.calls.map(d=>d.rect[0]),[250,575,775]);
+    assert.deepEqual(m.selected.map(s=>s.Id),[s.Shapes.Item(3).Id,s.Shapes.Item(4).Id]);
+    for(const src of [a,b])assert.deepEqual(opts(src),opts(sh));
+    assert.deepEqual(m.snapshots[2],[13,"asset 1","asset 2"]);
+    await LGRefreshPage();
+    assert.deepEqual(m.snapshots[5],[13,"asset 4","asset 5"]);
+    b.Select();await LGCrystal();await LGCopyStyle();await LGStylePage();
+    for(const src of [sh,a,b])assert.equal(value(src,"PRESET"),"crystal");
+    g.Select();await LGReadable();assert.equal(opts(sh).readable,1);
+    await LGReadable();assert.equal(opts(sh).readable,0);
+    sh.TextFrame.TextRange.Characters=()=>({Font:{Color:{RGB:0xffffff}}});
+    await LGReadable();assert.equal(opts(sh).readable,2);
+    sh.TextFrame.TextRange.Text="";
+    await LGReadable();assert.equal(opts(sh).readable,0);
+    await LGReadable();assert.match(m.alerts.at(-1),/带文字/);
+    m.faults.fill=true;
+    const n=m.calls.length;
+    await assert.rejects(()=>batch(),/0\/3/);assert.equal(m.calls.length,n+1);
+    assert.equal(s.Shapes.Count,4);clean(m);
+}
+async function studio(){
+    const m=mock(),{s,sh,faults}=m;
+    const g=await apply("amber",false,{ior:1.8}),mat=checkGroup(g,sh);
+    let waiting=true;
+    faults.fetch=d=>{
+        if(d.mode==="editor"){
+            assert.equal(d.options.frames,undefined);return ok({editor:"123",url:"http://127.0.0.1/"});
         }
-        s.add=add;
-        s.TimeLine={MainSequence:{AddEffect(sh,kind,level,trigger){const e={sh,kind,trigger,Timing:{},Behaviors:{Count:0},Delete(){effects.splice(effects.indexOf(e),1)}};effects.push(e);return e}}};
-        s.copy=()=>{clones++;const cp=slide();for(const o of arr){const c=cp.add(o.Type,o.Left,o.Top,o.Width,o.Height);for(const k of ["LG_OWNER"])if(o.Tags.Item(k))c.Tags.Add(k,o.Tags.Item(k))}return cp};
-        return s;
-    }
-    const s=slide(), bg=s.add(13,0,0,960,540), sh=s.add(17,100,100,300,150);
-    sh.Select();
-    const win={Selection:{get ShapeRange(){return {Count:1,Item:()=>current}}},View:{Slide:s,GotoSlide(){}}};
-    let copiedSlide;
-    s.Duplicate=()=>{
-        copiedSlide=s.copy();
-        return returnsSlideRange?{Item:()=>copiedSlide}:null;
+        assert.equal(d.editor,"123");
+        if(waiting){waiting=false;return ok({status:"waiting"})}
+        return ok({status:"applied",asset:btoa("edited"),suffix:".png",preset:"jade",options:{profile:.3,localbevel:.6}});
     };
-    const slides={get Count(){return 1+clones},Item:i=>i===2?copiedSlide:s};
-    const fs={
-        Mkdir:p=>files.set(p,""),Exists:p=>files.has(p),
-        Remove:p=>{if(files.get(p)!==""||!arrayBuffer)removeEntry(p)},
-        writeAsBinaryString:(p,v)=>files.set(p,v)
-    };
-    function removeEntry(p){
-        assert.ok(![...files.keys()].some(k=>k.startsWith(p+"/")));
-        return files.delete(p);
-    }
-    if(arrayBuffer){
-        fs.rmdirSync=removeEntry;
-        fs.ReadFileAsArrayBuffer=p=>Uint8Array.from(files.get(p),byte=>byte.charCodeAt(0)).buffer;
-    }else{
-        fs.readAsBinaryString=p=>files.get(p).replace("\x89","\uff89");
-    }
-    global.Application={ActivePresentation:{Name:"Test",FullName:"/test.pptx",PageSetup:{SlideWidth:960,SlideHeight:540},Slides:slides},ActiveWindow:win,StartNewUndoEntry(){},Env:{GetTempPath:()=>"/tmp/"},FileSystem:fs};
-    global.LG_CONFIG={url:"http://127.0.0.1:38961/render",token:"test"};
-    global.alert=x=>alerts.push(x);
-    global.fetch=async(url,args)=>{let d=JSON.parse(args.body);assert.equal(d.background,btoa("\x89test PNG"));return {ok:true,json:async()=>({asset:btoa("sample image"),suffix:d.mode==="flow"?".gif":".png"})}};
-    return {s,sh,bg,effects,files,alerts,get clones(){return clones},get maskExports(){return maskExports}};
+    const timeout=global.setTimeout;
+    try{
+        global.setTimeout=(fn,ms)=>{assert.equal(ms,600);return timeout(fn,0)};
+        await LGStudio();
+        assert.equal(mat.file,"edited");assert.equal(value(sh,"PRESET"),"jade");
+        assert.equal(opts(sh).profile,.3);assert.equal(opts(sh).localbevel,.6);
+        assert.deepEqual(m.calls.slice(1).map(r=>r.mode),["editor","poll","poll"]);
+        const responder=faults.fetch;
+        faults.fetch=d=>{if(d.mode==="poll")g.Left++;return responder(d)};
+        await LGStudio();assert.match(m.alerts.at(-1),/改变/);
+        faults.fetch=d=>{if(d.mode==="poll")faults.background="same size, different pixels";return responder(d)};
+        await LGStudio();assert.equal(m.alerts.length,2);assert.match(m.alerts.at(-1),/改变/);
+        delete faults.background;
+        faults.fetch=d=>d.mode==="poll"?ok({status:"cancelled"}):responder(d);
+        await LGStudio();assert.equal(m.alerts.length,2);
+    }finally{global.setTimeout=timeout}
+    const job=LGStudio();
+    await new Promise(resolve=>setImmediate(resolve));
+    let fallback;
+    global.prompt=(_,address)=>{fallback=address;return null};
+    await LGStudio();assert.equal(fallback,"http://127.0.0.1/");
+    await LGCancelStudio();await job;
+    assert.equal(m.calls.at(-1).mode,"cancel");assert.equal(s.Shapes.Item(2),g);
+    assert.equal(m.alerts.length,2);clean(m);
+}
+async function automatic(){
+    const m=mock(),{s,sh}=m;
+    const g=await apply("crystal",false);
+    const a=s.add(17,240,120,180,150),b=s.add(17,690,30,100,100);
+    a.Select();const upper=await apply("jade",false);
+    b.Select();const far=await apply("rose",false);
+    await LGAutoRefresh();
+    try{
+        g.Left+=20;await autoTick();g.Left+=20;await autoTick();
+        assert.equal(m.calls.length,3);
+        await autoTick();assert.equal(m.calls.length,4);assert.equal(m.calls.at(-1).preset,"crystal");
+        await autoTick();await autoTick();assert.equal(m.calls.at(-1).preset,"jade");
+        await autoTick();await autoTick();assert.equal(m.calls.length,5);
+        assert.equal(m.selected[0],far);
+        assert.equal(checkGroup(g,sh).file,"asset 4");assert.equal(checkGroup(upper,a).file,"asset 5");
+        g.Left++;await autoTick();
+        m.faults.fetch=async()=>{await LGAutoRefresh();return ok({asset:btoa("late"),suffix:".png"})};
+        await autoTick();assert.equal(checkGroup(g,sh).file,"asset 4");
+        assert.match(m.alerts.at(-1),/关闭/);
+    }finally{if(!m.alerts.some(x=>x.includes("关闭")))await LGAutoRefresh()}
+    clean(m);
 }
 (async()=>{
-    const m=mock();
-    const props={thickness:1.2,ior:1.55,color:"#54BB9A"};
-    assert.deepEqual(readMaterial(serializeMaterial(props).toUpperCase()),{...props,color:"#54bb9a"});
-    assert.throws(()=>serializeMaterial({ior:100}));
+    const xml=fs.readFileSync(require.resolve("../wps/ribbon.xml"),"utf8");
+    for(const [,name] of xml.matchAll(/onAction="(\w+)"/g))assert.equal(typeof global[name],"function",name);
+    const extended={...props,localbevel:.6,smooth:.4,profile:.6,light:360,rimpx:512,readable:1};
+    assert.deepEqual(readMaterial(serializeMaterial(extended).toUpperCase()),{...extended,color:"#54bb9a"});
+    for(const invalid of [{ior:100},{light:-1},{readable:.5},{smooth:1.5},{rimpx:513}]){
+        assert.throws(()=>serializeMaterial(invalid));
+    }
     assert.throws(()=>readMaterial("__proto__=1"));
-    await apply("clear",false);
-    assert.equal(m.s.Shapes.Count,3);assert.equal(m.s.Shapes.Item(2).Tags.Item("LG_OWNER"),String(m.sh.Id));
-    assert.equal(m.sh.Fill.Visible,0);assert.equal(m.clones,0);assert.equal(m.files.size,0);
-    await apply("blue",true);
-    assert.equal(m.s.Shapes.Count,3);assert.equal(m.sh.Tags.Item("LG_MODE"),"flow");
-    native(48);assert.deepEqual(m.effects.map(e=>[e.kind,e.trigger]),[[48,1],[48,2]]);
-    await global.LGRemove();assert.equal(m.s.Shapes.Count,2);assert.equal(m.sh.Fill.Visible,-1);assert.equal(m.sh.Line.Visible,-1);
-    await apply("amber",false,props);
-    assert.equal(m.sh.Tags.Item("LG_MATERIAL_OPTIONS"),"thickness=1.2;ior=1.55;color=#54bb9a");
-    await global.LGRefresh();
-    assert.equal(m.s.Shapes.Count,3);
-    await global.LGRemove();
-    assert.equal(m.s.Shapes.Count,2);
-    m.sh.Type=5;
-    const fetchBefore=global.fetch;
-    global.fetch=async(url,args)=>{
-        const d=JSON.parse(args.body);assert.equal(d.mask,btoa("\x89test MASK"));assert.equal(d.preset,"aurora");
-        return fetchBefore(url,args);
-    };
-    await apply("aurora",false,{color:"#c7a0e5"});
-    assert.equal(m.maskExports,1);assert.equal(m.sh.TextFrame.TextRange.Text,"original");assert.equal(m.clones,0);
-    assert.equal(m.sh.Fill.ForeColor.RGB,1);assert.equal(m.s.Shapes.Count,3);
-    await global.LGRemove();m.sh.Type=17;
-    global.fetch=async()=>({ok:false,json:async()=>({error:"mock render failed"})});
-    await assert.rejects(()=>apply("clear",false),/mock render failed/);
-    assert.equal(m.s.Shapes.Count,2);assert.equal(m.sh.Fill.Visible,-1);assert.equal(m.clones,0);assert.equal(m.files.size,0);
-    const legacy=mock({arrayBuffer:false,returnsSlideRange:false});
-    await apply("clear",false);
-    assert.equal(legacy.s.Shapes.Count,3);assert.equal(legacy.clones,0);assert.equal(legacy.files.size,0);
-    console.log("WPS mocked apply / refresh / remove / animation / cleanup passed.");
+    for(const test of [staticLifecycle,animation,legacy,damage,failures,styles,studio,automatic]){
+        await test();console.log("WPS mock passed - "+test.name);
+    }
 })().catch(e=>{console.error(e);process.exitCode=1});

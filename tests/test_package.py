@@ -8,7 +8,17 @@ class PackageTest(unittest.TestCase):
         xml=E.parse(ROOT/"office/customUI.xml")
         source=(ROOT/"office/LiquidGlass.bas").read_text()
         callbacks=[e.get("onAction") for e in xml.iter() if e.get("onAction")]
-        self.assertEqual(len(callbacks),12)
+        expected = {
+            "LGClear", "LGFrost", "LGBlue", "LGFlow", "LGCrystal", "LGMaterial",
+            "LGRefresh", "LGRemove", "LGSettings", "LGFade", "LGZoom", "LGShimmer",
+            "LGQuickPreset", "LGStudio", "LGFusion", "LGReadable", "LGCopyStyle",
+            "LGPasteStyle", "LGRefreshPage", "LGRefreshAll", "LGStylePage",
+        }
+        ids = [e.get("id") for e in xml.iter() if e.get("id")]
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual(set(callbacks), expected)
+        self.assertEqual({e.get("tag") for e in xml.iter() if e.get("onAction") == "LGQuickPreset"},
+                         set("crystal thin thick diamond amber jade amethyst aquamarine rose aurora smoke satin".split()))
         for c in callbacks:self.assertRegex(source,rf"Public Sub {c}\(control As IRibbonControl\)")
     def test_ribbon_zip(self):
         with tempfile.TemporaryDirectory() as d:

@@ -3,13 +3,36 @@
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃材质">
       <button id="lgCrystal" label="水晶玻璃" size="large" onAction="LGCrystal"/>
-      <button id="lgMaterial" label="琉璃材质库" size="large" onAction="LGMaterial"/>
+      <button id="lgStudio" label="材质编辑器" size="large" onAction="LGStudio" screentip="本机浏览器预览，确认后应用静态材质。若未自动打开，再点一次可复制地址"/>
+      <button id="lgCancelStudio" label="取消编辑" onAction="LGCancelStudio"/>
+      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按文字颜色调整衬底，再点一次关闭。旧版材质会切换成水晶。"/>
+      <menu id="lgPresets" label="琉璃材质库" size="large">
+        <button id="lgQuickCrystal" label="水晶" onAction="LGQuickCrystal"/>
+        <button id="lgQuickThin" label="薄玻璃" onAction="LGQuickThin"/>
+        <button id="lgQuickThick" label="厚玻璃" onAction="LGQuickThick"/>
+        <button id="lgQuickDiamond" label="高折射" onAction="LGQuickDiamond"/>
+        <button id="lgQuickAmber" label="琥珀" onAction="LGQuickAmber"/>
+        <button id="lgQuickJade" label="翡翠" onAction="LGQuickJade"/>
+        <button id="lgQuickAmethyst" label="紫晶" onAction="LGQuickAmethyst"/>
+        <button id="lgQuickAquamarine" label="海蓝" onAction="LGQuickAquamarine"/>
+        <button id="lgQuickRose" label="玫瑰" onAction="LGQuickRose"/>
+        <button id="lgQuickAurora" label="极光" onAction="LGQuickAurora"/>
+        <button id="lgQuickSmoke" label="烟晶" onAction="LGQuickSmoke"/>
+        <button id="lgQuickSatin" label="磨砂" onAction="LGQuickSatin"/>
+      </menu>
+      <button id="lgMaterial" label="自定义参数" onAction="LGMaterial"/>
       <button id="lgClear" label="透明玻璃" size="large" onAction="LGClear" screentip="从底层内容渲染透明玻璃"/>
       <button id="lgFrost" label="磨砂玻璃" onAction="LGFrost"/>
       <button id="lgBlue" label="科技蓝玻璃" onAction="LGBlue"/>
       <button id="lgFlow" label="流动玻璃" size="large" onAction="LGFlow" screentip="嵌入循环折射动画"/>
     </group>
-    <group id="lgAnimation" label="原生动画">
+    <group id="lgStyle" label="样式">
+      <button id="lgCopyStyle" label="复制样式" onAction="LGCopyStyle"/>
+      <button id="lgPasteStyle" label="套用到选区" onAction="LGPasteStyle"/>
+      <button id="lgStylePage" label="套用到本页玻璃" onAction="LGStylePage"/>
+    </group>
+    <group id="lgAnimation" label="动画">
+      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="在组件内烘焙 GIF，原生文字保留在上层"/>
       <button id="lgFade" label="淡入" onAction="LGFade"/>
       <button id="lgZoom" label="缩放入场" onAction="LGZoom"/>
       <button id="lgShimmer" label="呼吸缩放" onAction="LGShimmer"/>
@@ -17,6 +40,8 @@
     <group id="lgControl" label="参数与维护">
       <button id="lgSettings" label="材质参数" onAction="LGSettings"/>
       <button id="lgRefresh" label="刷新底图" onAction="LGRefresh"/>
+      <button id="lgRefreshPage" label="刷新本页" onAction="LGRefreshPage" screentip="按图层顺序从底部向上重新渲染"/>
+      <button id="lgAutoRefresh" label="自动刷新开关" onAction="LGAutoRefresh" screentip="开关当前编辑页的静态组件停稳刷新"/>
       <button id="lgRemove" label="移除玻璃" onAction="LGRemove"/>
     </group>
   </tab></tabs></ribbon>

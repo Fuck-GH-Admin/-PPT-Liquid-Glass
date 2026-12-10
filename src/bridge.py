@@ -3,7 +3,12 @@ import argparse, base64, binascii, io, json, secrets, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+import time
+from collections import OrderedDict
+from hashlib import sha256
 from PIL import Image
+from animation import render_fusion
+from studio import Editor, LIFETIME
 from glass import render, PRESETS
 from materials import PRESETS as OPTICAL_PRESETS, render_material
 
@@ -11,8 +16,56 @@ MAX_BODY=22*1024*1024
 MAX_PIXELS=4_000_000
 ROOT=Path(__file__).resolve().parents[1]
 
-def render_request(data):
-    if not isinstance(data,dict) or data.get("mode") not in ("static","flow"):
+class RenderState:
+    """Bounded, process-local state. Only the single-threaded host bridge mutates it."""
+    def __init__(self, launch=True):
+        self.launch=launch
+        self.editor=None
+        self.cache=OrderedDict()
+
+    def close(self):
+        if self.editor:
+            self.editor.finish()
+            self.editor=None
+        self.cache.clear()
+
+    def poll(self,data):
+        e=self.editor
+        if not e or data.get("editor")!=e.id:
+            return {"status":"cancelled"}
+        if data["mode"]=="cancel" or time.monotonic()-e.created >= LIFETIME:
+            e.finish()
+            self.editor=None
+            return {"status":"cancelled"}
+        if not e.done.is_set():
+            return {"status":"waiting"}
+        self.editor=None
+        return e.result or {"status":"cancelled"}
+
+    @staticmethod
+    def digest(bg,bounds):
+        with Image.open(io.BytesIO(bg)) as src:
+            return sha256(src.convert("RGB").crop(bounds).tobytes()).digest()
+
+    def lookup(self,key,bg):
+        if key in self.cache:
+            digest,result=self.cache[key]
+            if self.digest(bg,result["bounds"])==digest:
+                self.cache.move_to_end(key)
+                return dict(result,cached=True)
+        return None
+
+    def remember(self,key,bg,result):
+        self.cache[key]=(self.digest(bg,result["bounds"]),result)
+        self.cache.move_to_end(key)
+        while len(self.cache)>8 or sum(len(r["asset"]) for _,r in self.cache.values())>32*1024*1024:
+            self.cache.popitem(last=False)
+
+
+def render_request(data,state=None):
+    if isinstance(data,dict) and data.get("mode") in ("poll","cancel") and state is not None:
+        return state.poll(data)
+    if not isinstance(data,dict) or data.get("mode") not in ("static","flow","editor","fusion"):
         raise ValueError("Invalid mode.")
     rect=data.get("rect")
     if not isinstance(rect,list) or len(rect)!=4 or any(type(x)!=int for x in rect):
@@ -35,11 +88,32 @@ def render_request(data):
         if len(raw)+len(mask)>16*1024*1024:raise ValueError("Combined images too large.")
     opt=data.get("options",{})
     if not isinstance(opt,dict):raise ValueError("Invalid options.")
+    if data["mode"] in ("editor","fusion") and not optical:
+        raise ValueError("This mode needs a LIULI material.")
+    if data["mode"]=="editor":
+        if state is None:raise ValueError("Editor needs a running bridge")
+        with Image.open(io.BytesIO(raw)) as image:
+            mask_image=Image.open(io.BytesIO(mask)) if mask else None
+            try:
+                session=Editor(image,rect,preset,opt,mask_image,wps_export=True)
+            finally:
+                if mask_image:mask_image.close()
+        if state.editor:state.editor.finish()
+        state.editor=session
+        return {"editor":session.id,"url":session.start(launch=state.launch)}
+    key=None
+    if optical and data["mode"]=="static" and state is not None:
+        with Image.open(io.BytesIO(raw)) as image:
+            key=(preset,tuple(rect),image.size,sha256(mask or b"").digest(),
+                 sha256(json.dumps(opt,sort_keys=True).encode()).digest())
+        hit=state.lookup(key,raw)
+        if hit:return hit
     if not optical:
         for k in opt:
             if k not in ("strength","radius","blur","tint","frames","fps"):raise ValueError("Unknown option.")
             if type(opt[k]) not in (int,float):raise ValueError("Invalid numeric option.")
-    suffix=".gif" if data["mode"]=="flow" else ".png"
+    suffix=".gif" if data["mode"] in ("flow","fusion") else ".png"
+    bounds=None
     with tempfile.TemporaryDirectory(prefix="liquidglass-") as d:
         bg=Path(d)/"background.png";out=Path(d)/("glass"+suffix)
         bg.write_bytes(raw)
@@ -48,9 +122,17 @@ def render_request(data):
             maskfile=None
             if mask is not None:
                 maskfile=Path(d)/"mask.png";maskfile.write_bytes(mask)
-            render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True)
+            if data["mode"]=="fusion":
+                render_fusion(bg,out,rect,preset,args,maskfile,frames,fps,
+                              wps_export=True,keys=data.get("keys"))
+            else:
+                bounds=render_material(bg,out,rect,preset,args,maskfile,frames,fps,wps_export=True)
         else:render(bg,out,rect,preset=preset,**opt)
-        return {"asset":base64.b64encode(out.read_bytes()).decode("ascii"),"suffix":suffix}
+        result={"asset":base64.b64encode(out.read_bytes()).decode("ascii"),"suffix":suffix}
+        if bounds:
+            result.update(bounds=list(bounds),cached=False)
+            if key is not None:state.remember(key,raw,result)
+        return result
 
 def local_origin(origin):
     try:
@@ -58,7 +140,8 @@ def local_origin(origin):
         return u.scheme=="http" and u.hostname in ("localhost","127.0.0.1","::1") and u.port is not None and not u.username and not u.password and u.path=="" and not u.query and not u.fragment
     except (TypeError,ValueError):return False
 
-def handler(token):
+def handler(token,state=None):
+    if state is None:state=RenderState()
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -92,7 +175,7 @@ def handler(token):
                 n=int(self.headers["Content-Length"])
                 if not 0<n<=MAX_BODY:raise ValueError("Request too large.")
                 data=json.loads(self.rfile.read(n))
-                self.response(200,render_request(data))
+                self.response(200,render_request(data,state))
             except Exception as e:
                 self.response(400,{"error":str(e)[:200]})
     return Handler
@@ -103,7 +186,8 @@ def main():
     p.add_argument("--config",type=Path,default=ROOT/"wps"/"liquidglass-local.js")
     a=p.parse_args()
     token=secrets.token_hex(32)
-    server=HTTPServer(("127.0.0.1",a.port),handler(token))
+    state=RenderState()
+    server=HTTPServer(("127.0.0.1",a.port),handler(token,state))
     # Config is local, ephemeral and excluded from version control.
     a.config.parent.mkdir(parents=True,exist_ok=True)
     # Refuse to replace an unrelated existing file. A hard-killed old service may leave a stale config.
@@ -117,6 +201,7 @@ def main():
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:
+        state.close()
         server.server_close()
         a.config.unlink(missing_ok=True)
 if __name__=="__main__":main()

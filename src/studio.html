@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>琉璃 · 材质工作台</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.5 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:#182744;--ink:#132340;--blue:#2257da;--line:#dce3ee;--quiet:#61728b;--bg:#f4f7fb}
+body,h1,h2,p{margin:0}body{background:var(--bg)}
+header,footer,.row,.actions,.brand,.tools,.sectionHead{display:flex;gap:10px;align-items:center}
+header,footer{padding:16px clamp(20px,4vw,72px);background:white;justify-content:space-between}
+header{border-bottom:1px solid var(--line)}footer{position:sticky;bottom:0;z-index:3;border-top:1px solid var(--line)}
+.brand svg{width:37px;height:37px}.brand{gap:12px}
+h1{font-size:18px;font-weight:650;letter-spacing:.5px}
+h2{font-size:15px;font-weight:650}
+small,.sub{color:var(--quiet);font-size:12px}.sub{letter-spacing:1.7px;font-weight:600}
+button,input,select{font:inherit;color:inherit;min-width:0}
+button,select,input[type=text],input[type=number]{border:1px solid #cdd8e8;background:white;border-radius:7px;padding:7px 11px}
+button{cursor:pointer;font-weight:500;white-space:nowrap;transition:background .13s,border-color .13s}
+button:hover{background:#edf3ff;border-color:#8daaea}button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #b0cbff}
+.primary{background:var(--blue);color:white;border-color:var(--blue);padding:9px 22px;font-weight:600}
+.primary:hover{background:#154ac8}.link{border:0;color:var(--blue);padding-inline:6px}
+main{width:min(1350px,94%);margin:24px auto;display:grid;grid-template-columns:minmax(0,1.65fr) minmax(342px,1fr);gap:22px;min-height:calc(100vh - 201px);align-items:start}
+section,aside{min-width:0;background:white;border:1px solid var(--line);border-radius:15px;padding:20px}
+.view{position:sticky;top:18px}
+.sectionHead{justify-content:space-between;margin-bottom:14px;flex-wrap:wrap}
+.tools button{font-size:12px;padding:6px 11px}
+.active,button[aria-pressed=true]{color:var(--blue);border-color:#2257da;background:#f2f6ff}
+.stage{display:grid;place-items:center;position:relative;background:radial-gradient(#c6d2e5 0.85px,transparent 1px) 0 0/12px 12px,#ebf0f8;border-radius:10px;overflow:hidden;min-height:240px;height:clamp(245px,39vh,465px)}
+#art{max-width:96%;max-height:95%;position:absolute;box-shadow:0 3px 20px #20345822}
+#stage.compare #art{filter:none}
+#sample{position:relative;font-size:clamp(13px,1.8vw,25px);font-weight:600;letter-spacing:.04em;pointer-events:none}
+#spinner{background:#0a2240dd;color:white;font-size:12px;border-radius:6px;padding:4px 8px;position:absolute;left:12px;bottom:12px}
+#caption{margin:10px 0 22px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#choices{display:grid;gap:9px;grid-template-columns:repeat(6,1fr)}
+#choices button{padding:5px 5px 7px;display:grid;gap:5px;font-size:12px;white-space:normal}
+#choices img{display:block;width:100%;border-radius:4px}
+#choices button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--blue)}
+#controls label{display:grid;grid-template-columns:74px minmax(35px,1fr) 66px;align-items:center;gap:9px;margin:10px 0;font-size:13px}
+input[type=range]{width:100%;accent-color:var(--blue);margin:0;cursor:pointer}
+input[type=number]{width:100%;padding:5px 4px 5px 6px;font:13px/1.4 ui-monospace,monospace;color:#224880}
+input[type=color]{padding:2px;border:1px solid #cdd8e8;border-radius:6px;background:white;height:30px;width:47px;cursor:pointer}
+input[type=checkbox]{accent-color:var(--blue)}
+#colors{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0 10px}
+#colors label{display:flex;align-items:center;gap:8px}
+details,.divider{border-top:1px solid #e1e8f1;padding-top:15px;margin-top:16px}
+summary{cursor:pointer;color:#30456a;font-weight:600}
+select{padding:6px;flex:1}#styleName{flex:1}
+#notice{font-size:13px;color:#4e6481;overflow-wrap:anywhere}
+#notice.error{color:#ad361c}.actions{flex-wrap:wrap}.local{color:#457463;font-size:12px}
+#library .row{margin-top:10px}#library .tools{justify-content:space-between;gap:5px;margin-top:8px}
+#finish{margin:12vh auto;max-width:460px;padding:32px;box-shadow:0 12px 45px #23396210}
+#finish p{margin-top:12px;color:var(--quiet)}
+[hidden]{display:none!important}
+@media(max-width:960px){#choices{grid-template-columns:repeat(4,1fr)}main{gap:14px}section,aside{padding:14px}}
+@media(max-width:760px){main{display:block;margin:12px auto}.view{position:static;margin-bottom:12px}#choices{grid-template-columns:repeat(4,1fr)}.local{display:none}footer{align-items:flex-start;flex-wrap:wrap;gap:8px;padding:10px 4%}.stage{height:28vh}#notice{width:100%}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand">
+<svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="b" x2=".8" y2="1"><stop stop-color="#80dfff"/><stop offset="1" stop-color="#1844d4"/></linearGradient></defs><path d="M4 20C4 10 15 6 27 3Q37 1 37 13C37 26 28 38 16 37Q3 36 4 20Z" fill="url(#b)"/><path d="M8 21Q9 12 26 8M16 31Q26 33 33 17" fill="none" stroke="#ffffffc0" stroke-width="2.5" stroke-linecap="round"/></svg>
+<div><h1>琉璃 · 材质工作台</h1><div class="sub">LIULI &nbsp; / &nbsp; MATERIAL STUDIO</div></div></div>
+<div class="local">●　仅在本机处理　·　15 分钟内有效</div>
+</header>
+<main id="workspace">
+<section class="view">
+<div class="sectionHead"><h2>选区预览</h2>
+<div class="tools"><button id="before" aria-pressed="false">查看底图</button>
+<button id="type" aria-pressed="false">示例文字</button></div></div>
+<div class="stage" id="stage"><img id="art" alt="当前幻灯片底图与折射效果" hidden><div id="sample" hidden>琉璃　Aa 0123</div>
+<div id="spinner">正在读取轮廓…</div></div>
+<div id="caption"><small id="size"></small><small>仅预览材质，文稿内的文字保持可编辑</small></div>
+<div class="sectionHead"><h2>材质库</h2><small id="count"></small></div>
+<div id="choices"></div>
+</section>
+<aside>
+<div class="sectionHead"><h2 id="current">调整材质</h2><button class="link" id="reset">恢复预设</button></div>
+<div id="controls"><div id="basic"></div>
+<div id="colors"></div>
+<details id="more"><summary>光学与轮廓</summary><div id="advanced"></div><small>固定边宽以输出像素计，设为 0 时使用比例。实测曲线可与物理折射混合。</small></details></div>
+<div class="row divider"><label for="readable">文字衬底</label>
+<select id="readable"><option value="0">关闭</option><option value="1">深色字 · 自动提亮</option><option value="2">浅色字 · 自动压暗</option></select></div>
+<details open id="library"><summary>我的样式</summary>
+<div class="row"><input id="styleName" type="text" maxlength="40" placeholder="样式名称" aria-label="样式名称"><button id="save">保存样式</button></div>
+<div class="row"><select id="styles" aria-label="我的样式列表"></select><button id="load">套用</button><button id="remove">移除</button></div>
+<div class="tools"><button id="import" class="link">导入样式</button><button id="export" class="link">导出 JSON</button><input id="file" type="file" accept=".json" hidden></div></details>
+</aside>
+</main>
+<section id="finish" hidden><h1 id="endTitle"></h1><p id="endText"></p></section>
+<footer id="bottom"><span id="notice" role="status">调整滑块即可预览</span><div class="actions">
+<button id="restore" class="link">还原打开时设置</button><button id="cancel">取消</button><button id="apply" class="primary" disabled>应用到选区</button></div></footer>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let model, selected, library, previewImages, timer, serial=0, pending=false, rendering=false, done=false, writing=false;
+const labels={crystal:'水晶',thin:'薄玻璃',thick:'厚玻璃',diamond:'钻石',amber:'琥珀',jade:'翡翠',amethyst:'紫晶',aquamarine:'海蓝',rose:'玫瑰',aurora:'极光',smoke:'烟晶',satin:'缎面'};
+const controls={thickness:['厚度',.01],ior:['折射率',.01],bevel:['倒角比例',.005],roughness:['粗糙度',.01],
+  reflection:['反射强度',.01],density:['吸收密度',.01],dispersion:['色散',.001],radius:['圆角比例',.01],
+  light:['光向 °',1],rimpx:['固定边宽',1],localbevel:['局部倒角',.01],smooth:['法线平滑',.01],profile:['实测曲线',.01]};
+function message(s,error=false){$('notice').textContent=s;$('notice').className=error?'error':''}
+async function api(op,data={}){
+  const r=await fetch(op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const answer=await r.json();
+  if(!r.ok)throw Error(answer.error||'编辑已结束，请重新打开工作台');
+  return answer;
+}
+function update(k,v){
+  selected.options[k]=v;
+  if(k==='color'&&!('color2' in selected.options))$('color2').value=v;
+  sync();queue();
+}
+function fields(){
+  for(const [name,[title,step]] of Object.entries(controls)){
+    const label=document.createElement('label');label.textContent=title;
+    for(const type of ['range','number']){
+      const input=document.createElement('input');
+      input.type=type;input.id=name+(type==='number'?'-value':'');
+      input.setAttribute('aria-label',title+(type==='number'?'数值':''));
+      const [lo,hi]=model.ranges[name];input.min=lo;input.max=hi;input.step=type==='range'?step:'any';
+      input.addEventListener(type==='range'?'input':'change',()=>{
+        if(input.value===''||!input.checkValidity()){sync();message('请输入 '+lo+' 至 '+hi+' 之间的数值',true);return}
+        update(name,Number(input.value));
+      });
+      label.append(input);
+    }
+    if(name==='radius'&&model.masked){label.hidden=true}
+    ($(Object.keys(controls).indexOf(name)<6?'basic':'advanced')).append(label);
+  }
+  for(const k of ['color','color2']){
+    const box=document.createElement('label');box.textContent=k==='color'?'主色':'渐变色';
+    const el=document.createElement('input');el.type='color';el.id=k;el.oninput=()=>update(k,el.value);
+    box.append(el);$('colors').append(box)
+  }
+}
+function sync(){
+  const {preset,options}=selected, v={...model.presets[preset],...options};
+  if(options.color&&!options.color2)v.color2=options.color;
+  for(const k of Object.keys(controls)){
+    $(k).value=v[k];$(k+'-value').value=Number(v[k].toFixed(4));
+  }
+  for(const k of ['color','color2','readable'])$(k).value=v[k];
+  $('sample').style.color=v.readable===1?'#101b34':'white';
+  $('current').textContent=labels[preset]+' · 材质参数';
+  for(const b of $('choices').children)b.setAttribute('aria-pressed',b.dataset.key===preset);
+}
+function choose(v){selected={preset:v.preset,options:{...v.options}};sync();queue()}
+function toggle(id){const b=$(id);b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')==='false');show()}
+function show(){
+  if(!previewImages)return;
+  const before=$('before').getAttribute('aria-pressed')==='true';
+  $('before').textContent=before?'返回材质':'查看底图';
+  $('sample').hidden=before||$('type').getAttribute('aria-pressed')!=='true';
+  $('art').src='data:image/png;base64,'+(before?previewImages.before:previewImages.asset);$('art').hidden=false;
+  $('size').textContent=model.size.join(' × ')+' px　·　'+(model.masked?'原始形状':'圆角材质')+'　·　'+Math.round(100*previewImages.scale)+'% 采样';
+}
+function queue(){
+  serial++;pending=true;clearTimeout(timer);
+  $('apply').disabled=true;$('spinner').hidden=false;$('spinner').textContent='正在计算折射…';
+  timer=setTimeout(preview,100);
+}
+async function preview(){
+  if(rendering||done||writing||!pending)return;
+  rendering=true;pending=false;
+  const n=serial;
+  try{
+    const next=await api('preview',selected);
+    if(n===serial&&!done){previewImages=next;show();$('apply').disabled=false;message('预览已更新，应用时按原尺寸渲染')}
+  }catch(e){if(n===serial&&!done)message(e.message,true)}
+  finally{
+    rendering=false;
+    if(pending)preview();else if(!writing)$('spinner').hidden=true;
+  }
+}
+function list(){
+  $('styles').replaceChildren();
+  for(const [i,s] of library.styles.entries())$('styles').add(new Option(s.name,i));
+  $('load').disabled=$('remove').disabled=$('export').disabled=library.styles.length===0;
+  if(!library.styles.length)$('styles').add(new Option('还没有保存样式',''));
+}
+async function persist(styles){
+  library=await api('save',{version:1,styles});list();message('样式库已保存到本机');
+}
+function safe(fn){return async ()=>{try{await fn()}catch(e){message(e.message,true)}}}
+function end(applied){
+  done=true;$('workspace').hidden=$('bottom').hidden=true;$('finish').hidden=false;
+  $('endTitle').textContent=applied?'材质已生成':'已取消编辑';
+  $('endText').textContent=applied?'请返回演示文稿查看写入结果。可以关闭此窗口。':'选区未更改，可以关闭此窗口。';
+}
+$('cancel').onclick=safe(async()=>{await api('cancel');end(false)});
+$('apply').onclick=safe(async()=>{
+  if(writing||rendering||pending)return;
+  writing=true;$('workspace').inert=true;$('bottom').inert=true;
+  $('spinner').hidden=false;$('spinner').textContent='正在生成原尺寸材质…';
+  try{await api('apply',selected);end(true)}
+  finally{writing=false;$('workspace').inert=false;$('bottom').inert=false;$('spinner').hidden=true}
+});
+$('restore').onclick=()=>choose(model.initial);
+$('reset').onclick=()=>choose({preset:selected.preset,options:{}});
+$('readable').onchange=()=>update('readable',Number($('readable').value));
+for(const id of ['type','before'])$(id).onclick=()=>toggle(id);
+$('save').onclick=safe(async()=>{
+  const name=$('styleName').value.trim();if(!name)throw Error('请输入样式名称');
+  const rows=library.styles.filter(s=>s.name!==name);
+  if(rows.length!==library.styles.length&&!confirm('覆盖已有的同名样式？'))return;
+  await persist([...rows,{name,...selected}]);$('styles').value=library.styles.length-1;
+});
+$('load').onclick=()=>{const row=library.styles[Number($('styles').value)];choose(row);$('styleName').value=row.name};
+$('remove').onclick=safe(async()=>{
+  if(confirm('从本机样式库移除此样式？'))await persist(library.styles.filter((s,i)=>i!==Number($('styles').value)));
+});
+$('export').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([JSON.stringify(library,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='liuli-styles.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=safe(async()=>{
+  const f=$('file').files[0];$('file').value='';if(!f)return;
+  if(f.size>131072)throw Error('样式文件超过 128 KiB');
+  const data=JSON.parse(await f.text());
+  if(data.version!==1||!Array.isArray(data.styles))throw Error('文件格式不正确');
+  await persist([...library.styles,...data.styles]);
+});
+window.addEventListener('pagehide',()=>{
+  if(!done&&!writing)fetch('cancel',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+});
+safe(async()=>{
+  model=await api('init');library=model.library;list();fields();
+  for(const [k,label] of Object.entries(labels)){
+    if(!(k in model.presets))continue;
+    const b=document.createElement('button');b.dataset.key=k;b.title=k;
+    const img=new Image();img.alt='';img.src='data:image/png;base64,'+model.thumbs[k];
+    b.append(img,document.createTextNode(label));b.onclick=()=>choose({preset:k,options:{}});$('choices').append(b);
+  }
+  $('count').textContent=$('choices').children.length+' 种材质';
+  choose(model.initial);
+  if(model.notice){$('library').hidden=true;message(model.notice,true)}
+})();
+</script>
+</body></html>

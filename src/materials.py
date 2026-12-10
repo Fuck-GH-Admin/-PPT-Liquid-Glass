@@ -3,7 +3,7 @@
 Thickness is relative to the short side, not a real world length. This is an
 approximate refractive surface renderer, not a ray-traced optical simulation.
 """
-from dataclasses import dataclass, replace, fields
+from dataclasses import dataclass, replace
 from pathlib import Path
 import argparse, json, math, re
 import numpy as np
@@ -22,6 +22,12 @@ class Material:
     dispersion: float = .008
     reflection: float = .85
     radius: float = .5
+    localbevel: float = 1.0   # 0 = uniform, 1 = limit to the local stroke width
+    smooth: float = .5         # coverage-weighted slope filter
+    profile: float = 0.0       # 0 = Snell, 1 = calibrated fold
+    light: float = math.degrees(-2.0) % 360  # clockwise from +x
+    rimpx: float = 0.0         # positive values override the short-side ratio
+    readable: int = 0          # opt in: 1 = dark text, 2 = light text
 
 PRESETS={
  "crystal":Material(),
@@ -38,7 +44,9 @@ PRESETS={
  "satin":Material(roughness=.48,thickness=1.05,bevel=.23,reflection=.65),
 }
 RANGES={"thickness":(.05,3),"ior":(1,2.4),"bevel":(.035,.5),"roughness":(0,1),
-        "density":(0,2),"dispersion":(0,.04),"reflection":(0,1.5),"radius":(0,.5)}
+        "density":(0,2),"dispersion":(0,.04),"reflection":(0,1.5),"radius":(0,.5),
+        "localbevel":(0,1),"smooth":(0,1),"profile":(0,1),"light":(0,360),
+        "rimpx":(0,512),"readable":(0,2)}
 def material(preset="crystal", overrides=None):
     if preset not in PRESETS: raise ValueError("Unknown material preset")
     if overrides is None:overrides={}
@@ -48,7 +56,8 @@ def material(preset="crystal", overrides=None):
             if not isinstance(v,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",v):raise ValueError("Invalid color")
         elif k in RANGES:
             lo,hi=RANGES[k]
-            if type(v) not in (int,float) or not math.isfinite(v) or not lo<=v<=hi:raise ValueError("Invalid "+k)
+            if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("Invalid "+k)
+            if k=="readable" and v not in (0,1,2):raise ValueError("Invalid readable mode")
         else:raise ValueError("Unknown material property "+k)
     # A single user-selected color is uniform unless a second color is provided.
     if "color" in overrides and "color2" not in overrides:overrides={**overrides,"color2":overrides["color"]}
@@ -63,8 +72,11 @@ def srgb(a):
 def sample(img,x,y):
     h,w=img.shape[:2]
     x=np.clip(x,0,w-1.001).astype(np.float32);y=np.clip(y,0,h-1.001).astype(np.float32)
-    ix=x.astype(np.int32);iy=y.astype(np.int32)
-    a=(x-ix.astype(np.float32))[...,None];b=(y-iy.astype(np.float32))[...,None]
+    # Very wide slides can round w-1.001 to w-1 in float32.
+    ix=np.minimum(x.astype(np.int32),w-2);iy=np.minimum(y.astype(np.int32),h-2)
+    a=x-ix.astype(np.float32);b=y-iy.astype(np.float32)
+    if img.ndim==3:
+        a=a[...,None];b=b[...,None]
     return (img[iy,ix]*(1-a)+img[iy,ix+1]*a)*(1-b)+(img[iy+1,ix]*(1-a)+img[iy+1,ix+1]*a)*b
 def rounded_field(xx,yy,w,h,r):
     qx=np.abs(xx-w/2)-(w/2-r)
@@ -79,8 +91,10 @@ def mask_field(mask,w,h):
     d=distance_transform_edt(~padded)-distance_transform_edt(padded)
     d=d[2:-2,2:-2].astype(np.float32)
     d-=np.sign(d)*.5
-    # Retain antialiased coverage; smooth only normals and interior distance.
-    partial=(alpha>0)&(alpha<1)
+    # Subpixel coverage refines the actual boundary only. Resampling can
+    # leave 1/255 or 254/255 halos several pixels away from it. Treating
+    # every halo as a fresh edge generates false ridges and spurious folds.
+    partial=(np.abs(d)<=.5)&(alpha>0)&(alpha<1)
     d[partial]=.5-alpha[partial]
     return d,alpha
 def slide_mask(mask,rect,slide_size,*,wps_export=False):
@@ -102,55 +116,269 @@ def slide_mask(mask,rect,slide_size,*,wps_export=False):
     outside=a[:,:,0].copy();outside[y:y+h,x:x+w]=0
     if np.count_nonzero(outside>16)>max(20,w+h):raise ValueError("Mask export includes objects outside selected shape")
     return Image.fromarray(a).convert("L").crop((x,y,x+w,y+h))
+
+def _ease(t):
+    t = np.clip(t, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def _covered_blur(values, coverage, sigma):
+    """Filter only on the interior; never smear a hole into its own rim."""
+    weights = gaussian_filter(coverage, sigma)
+    return gaussian_filter(values * coverage, sigma) / np.maximum(weights, 1e-6)
+
+
+def local_bevel(depth, coverage, limit, amount):
+    """Estimate local half-width by following the steepest uphill neighbours.
+
+    Each positive pixel points toward a deeper pixel within the shape. Pointer
+    doubling reaches the nearest ridge in logarithmically many passes. Stop at
+    a flat ridge or once the requested bevel already fits. Never measure from
+    the entire bounding box or pull the radius across an empty gap.
+    """
+    uniform = np.broadcast_to(np.float32(limit), depth.shape)
+    if not amount or not depth.any():
+        return uniform
+    h, w = depth.shape
+    radius = np.minimum(depth, limit / .9)
+    padded = np.pad(radius, 1)
+    parent = np.arange(depth.size, dtype=np.int32).reshape(h, w)
+    step = np.zeros_like(parent)
+    # On gently tapering strokes the ridge still rises along its length.
+    # Require appreciable ascent to avoid tracing the whole shaft to its base.
+    best = np.full_like(radius, .45)
+    for dy, dx in ((0,1),(0,-1),(1,0),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)):
+        slope = padded[1+dy:1+dy+h, 1+dx:1+dx+w] - radius
+        if dy and dx:
+            slope *= .70710678
+        better = slope > best
+        np.copyto(step, dy * w + dx, where=better)
+        np.maximum(best, slope, out=best)
+    step[depth <= 0] = 0
+    parent += step
+    del padded, best, step, slope, better
+    parent = parent.ravel()
+    while True:
+        following = parent[parent]
+        if np.array_equal(parent, following):
+            break
+        parent = following
+    width = .9 * radius.ravel()[parent].reshape(h, w)
+    # Weight by visible coverage so a nearby transparent hole cannot narrow
+    # the outline a second time. Keep fully flat pixels flat at transitions.
+    width = _covered_blur(width, coverage, 1.1)
+    width = np.clip(np.maximum(width, .9 * depth), .45, limit)
+    return limit + amount * (width - limit)
+
+
+# Rounded measurements in reference pixels (43.2-pixel bevel), from section
+# 3 of the LIULI survey native/liquidglass-source-maps.md. Data provenance:
+# https://github.com/shayann07/liquidglass/tree/9effb52b (GlassRestMap).
+_DISPLAY_Z = (.5,1.5,2.5,3.5,4.5,5.5,6,7,8,9.5,11,13,15,19,23,27,31.5,36)
+_SOURCE_Z = (61,53.1,48.2,44.3,41.8,39.4,37.839,35.557,33.88,32.05,
+             30.728,29.459,28.586,27.767,28.075,29.458,32.196,36)
+
+
+def measured_shift(depth, width):
+    """Displacement in local pixels, relative to the unwarped sample.
+
+    Interpolate *source positions*, not offsets. The final segment joins a
+    flat centre with unit source derivative, i.e. zero offset derivative.
+    """
+    z = np.asarray(depth, dtype=np.float32)
+    ref = z * 43.2 / width
+    source = np.interp(ref, _DISPLAY_Z, _SOURCE_Z).astype(np.float32)
+    u = np.clip((ref - 31.5) / 4.5, 0, 1)
+    # Cubic Hermite of (source - display) with value and slope zero at u=1.
+    end = (1 - u)**2 * ((1 + 2*u) * (32.196 - 31.5)
+                        + u * (32.196 - 29.458 - 4.5))
+    delta = np.where(ref < 31.5, source - ref, end)
+    return np.maximum(delta, 0) * (width / 43.2) * _ease(z / 1.5)
+
+
+def _reading_backing(col, mode, depth, coverage):
+    """Opt-in neutral backing. Keep the source text and the mask untouched."""
+    if mode == 0:
+        return col
+    luminance = col @ np.array([.2126, .7152, .0722], dtype=np.float32)
+    if mode == 1:  # dark lettering on a lighter surface
+        target = 1.
+        needed = (.42 - luminance) / np.maximum(1 - luminance, 1e-6)
+    elif mode == 2:  # light lettering on a darker surface
+        target = 0.
+        needed = (luminance - .135) / np.maximum(luminance, 1e-6)
+    else:
+        raise ValueError("Invalid readable mode")
+    # Estimate a consistent scrim over the central area, then compensate
+    # isolated highlights or shadows locally. Fade out at the specular edge.
+    band = min(8., max(1., min(depth.shape) * .04))
+    interior = depth >= band
+    if not interior.any():
+        interior = coverage >= .5
+    if not interior.any():
+        return col
+    np.clip(needed, 0, 1, out=needed)
+    if not needed.any():
+        return col
+    base = float(np.percentile(needed[interior], 90))
+    local = _covered_blur(needed, coverage, band)
+    strength = np.maximum(needed, .6 * base + .4 * local)
+    strength *= _ease(depth / band)
+    return col + (target - col) * strength[..., None]
+
+
 class Surface:
-    def __init__(self,background,rect,m,mask=None):
-        self.m=m
-        self.x,self.y,self.w,self.h=map(int,rect)
-        x,y,w,h=self.x,self.y,self.w,self.h
-        W,H=background.size
-        if W<2 or H<2 or x<0 or y<0 or min(w,h)<8 or x+w>W or y+h>H or W*H>4_000_000 or w*h>1_600_000:
+    """A reusable backdrop and a signed-distance surface in output pixels."""
+    def __init__(self, background, rect, m, mask=None, *, sdf=None):
+        self.m = m
+        self.x, self.y, self.w, self.h = map(int, rect)
+        x, y, w, h = self.x, self.y, self.w, self.h
+        W, H = background.size
+        if (W < 2 or H < 2 or x < 0 or y < 0 or min(w,h) < 8 or
+                x+w > W or y+h > H or W*H > 4_000_000 or w*h > 1_600_000):
             raise ValueError("Material rectangle or background too large / outside slide")
-        self.s=min(w,h)
-        yy,xx=np.mgrid[:h,:w].astype(np.float32)+.5
-        self.xx=xx;self.yy=yy
-        if mask is None:
-            sd=rounded_field(xx,yy,w,h,max(.1,m.radius*self.s))
-            self.alpha=np.clip(.5-sd,0,1)
-        else:sd,self.alpha=mask_field(mask,w,h)
-        self.d=np.maximum(-sd,0)
-        # Thin features of custom outlines (e.g. a ring) receive a smaller local bevel.
-        cap=max(2,float(np.max(self.d)))
-        self.rim=min(max(2,self.s*m.bevel),cap*.9)
-        self.t=np.clip(self.d/self.rim,0,1)
-        gy,gx=np.gradient(gaussian_filter(sd,.65) if mask is not None else sd)
-        n=np.maximum(np.hypot(gx,gy),1e-5)
-        self.nx=gx/n;self.ny=gy/n
-        radius=.55+m.roughness**1.4*self.s*.075
-        self.bg=linear(np.asarray(background.convert("RGB").filter(ImageFilter.GaussianBlur(radius)),np.float32)/255)
+        self.s = min(w, h)
+        self.xx, self.yy = np.meshgrid(np.arange(w, dtype=np.float32) + .5,
+                                      np.arange(h, dtype=np.float32) + .5)
+        # Transmission varies with the local optical path, but its colour
+        # ramp depends only on output coordinates. Reuse it for all frames.
+        self.trans = None
+        if m.density and (m.color.upper() != "#FFFFFF" or m.color2.upper() != "#FFFFFF"):
+            mix = np.clip(.72 * self.xx / w + .28 * self.yy / h, 0, 1)[..., None]
+            self.trans = np.clip(rgb(m.color)*(1-mix) + rgb(m.color2)*mix, .025, 1)
+        if mask is not None and sdf is not None:
+            raise ValueError("Use a mask or a signed distance field, not both")
+        if mask is not None:
+            self._set_field(*mask_field(mask,w,h), custom=True)
+        else:
+            self.set_sdf(sdf)
+        self.blur_radius = .55 + m.roughness**1.4 * self.s * .075
+        blurred = background.convert("RGB").filter(ImageFilter.GaussianBlur(self.blur_radius))
+        self.bg = linear(np.asarray(blurred, np.float32) / 255)
+
+    def set_sdf(self, sdf, *, alpha=None):
+        """Replace geometry (negative inside), or restore the rounded rect with None.
+
+        Supply a 0..1 coverage map to retain a raster mask's exact antialiasing.
+        """
+        if sdf is None:
+            if alpha is not None:
+                raise ValueError("A coverage map needs a signed distance field")
+            sd = rounded_field(self.xx, self.yy, self.w, self.h, max(.1, self.m.radius * self.s))
+            self._set_field(sd, np.clip(.5 - sd, 0, 1), custom=False)
+            return
+        sd = np.asarray(sdf, dtype=np.float32)
+        if sd.shape != (self.h, self.w) or not np.isfinite(sd).all():
+            raise ValueError("Expected a finite H×W signed distance field in pixels")
+        # Distances farther away than the entire crop cannot affect its rim.
+        # Limit them before differencing to keep finite float32 fields safe.
+        extent = math.hypot(self.w, self.h) + 1
+        sd = np.clip(sd, -extent, extent)
+        if alpha is None:
+            alpha = np.clip(.5 - sd, 0, 1)
+        else:
+            alpha = np.asarray(alpha, dtype=np.float32)
+            if alpha.shape != sd.shape or not (alpha.min() >= 0 and alpha.max() <= 1):
+                raise ValueError("Expected a matching coverage map in 0..1")
+        self._set_field(sd, alpha, custom=True)
+
+    def _set_field(self, sd, alpha, custom):
+        m = self.m
+        self.alpha = alpha
+        self.d = np.maximum(-sd, 0)
+        requested = max(.5, m.rimpx) if m.rimpx else max(2, self.s * m.bevel)
+        self.rim = min(requested, .9 * max(2., float(self.d.max())))
+        amount = m.localbevel if custom else 0
+        self.rim_map = local_bevel(self.d, alpha, self.rim, amount)
+        depth = self.rim_map if amount else self.rim
+        self._optical_depth = m.thickness * depth * .86
+        self.t = np.clip(self.d / self.rim_map, 0, 1)
+        # Pre-filter distance before differentiating raster contours. Keep
+        # the original depth for coverage, the local width and fold lookup.
+        normal_sigma = .65 + 3.5 * m.smooth
+        gy, gx = np.gradient(gaussian_filter(sd, normal_sigma) if custom else sd)
+        norm = np.maximum(np.hypot(gx, gy), 1e-5)
+        self.nx, self.ny = gx / norm, gy / norm
+        # Average the two slope components, weighted by the original AA mask.
+        # Never blur alpha itself or give a flat stroke centre a nonzero slope.
+        slope = 3.7 * (1 - self.t)**1.5
+        if m.smooth:
+            sigma = 2. * m.smooth
+            weights = np.maximum(gaussian_filter(alpha, sigma), 1e-6)
+            weighted = alpha * slope
+            sx = gaussian_filter(self.nx * weighted, sigma) / weights
+            sy = gaussian_filter(self.ny * weighted, sigma) / weights
+            length = np.hypot(sx, sy)
+            valid = (length > 1e-5) & (slope > 0)
+            np.divide(sx, length, out=self.nx, where=valid)
+            np.divide(sy, length, out=self.ny, where=valid)
+            slope = np.minimum(length, slope * 2)
+        self.theta = np.arctan(slope)
+        self.sini = np.sin(self.theta)
+        self.fold = measured_shift(self.d, self.rim_map) if m.profile else None
+
+    def _coords(self, ior, wave):
+        m = self.m
+        if m.profile == 1:
+            offset = 0.
+        else:
+            refracted = np.arcsin(np.clip(self.sini / ior, -1, 1))
+            offset = np.tan(self.theta - refracted) * self._optical_depth
+        if self.fold is not None:
+            # At default crystal settings the empirical profile is unscaled.
+            # Scale continuously toward zero bending as the IOR approaches 1.
+            gain = (1 - 1/ior) / (1 - 1/1.48) * m.thickness
+            offset = (1 - m.profile) * offset + m.profile * self.fold * gain
+        offset *= wave
+        x = self.x + self.xx - .5 - self.nx*offset
+        y = self.y + self.yy - .5 - self.ny*offset
+        lens = .036 * (ior - 1) * m.thickness * (1 - m.profile)
+        if lens:
+            x -= (self.xx-self.w/2)*lens
+            y -= (self.yy-self.h/2)*lens
+        return x, y
+
+    def _iors(self):
+        m = self.m
+        if m.dispersion > 0 and m.ior > 1:
+            return (max(1, m.ior-m.dispersion), m.ior, min(2.5, m.ior+m.dispersion))
+        return (m.ior,)
+
+    def sample_bounds(self, animate=False):
+        """Conservative half-open source box, including blur and RGB separation.
+
+        Each coordinate is affine in wave. The two extrema cover all animation
+        phases. Include the neighbouring texel of bilinear reads, and expand
+        for Pillow's three extended box passes before clipping to the slide.
+        """
+        H, W = self.bg.shape[:2]
+        x0, y0, x1, y1 = W, H, 0, 0
+        for ior in self._iors():
+            for wave in ((.88, 1.12) if animate else (1.,)):
+                x, y = self._coords(ior, wave)
+                x0, y0 = min(x0, float(x.min())), min(y0, float(y.min()))
+                x1, y1 = max(x1, float(x.max())), max(y1, float(y.max()))
+        pad = 3 * math.ceil(self.blur_radius + 1) + 1
+        return (max(0, math.floor(x0) - pad), max(0, math.floor(y0) - pad),
+                min(W, math.ceil(x1) + pad + 1), min(H, math.ceil(y1) + pad + 1))
+
     def frame(self,phase=0,animate=False):
         m=self.m;t=self.t;d=self.d
-        theta=np.arctan(3.7*(1-t)**1.5)
-        sini=np.sin(theta)
-        refr=np.arcsin(np.clip(sini/m.ior,-1,1))
-        # Thickness scales lateral displacement independently of edge width.
-        depth=m.thickness*self.rim*.86
-        angle=-2.0+(.3*math.sin(phase) if animate else 0)
+        angle=math.radians(m.light)+(.3*math.sin(phase) if animate else 0)
         wave=1+.12*np.sin(self.xx/self.w*2*math.pi+self.yy/self.h*2-phase) if animate else 1
-        def coords(ior):
-            r=np.arcsin(np.clip(sini/ior,-1,1))
-            off=np.tan(theta-r)*depth*wave
-            lens=.036*(ior-1)*m.thickness
-            return self.x+self.xx-.5-self.nx*off-(self.xx-self.w/2)*lens,self.y+self.yy-.5-self.ny*off-(self.yy-self.h/2)*lens
-        bx,by=coords(m.ior);col=sample(self.bg,bx,by)
-        if m.dispersion>0 and m.ior>1:
-            for c,n in [(0,max(1,m.ior-m.dispersion)),(2,min(2.5,m.ior+m.dispersion))]:
-                a,b=coords(n);col[...,c]=sample(self.bg,a,b)[...,c]
+        iors = self._iors()
+        if len(iors) == 1:
+            col = sample(self.bg, *self._coords(m.ior, wave))
+        else:
+            col = np.empty((self.h,self.w,3), dtype=np.float32)
+            for ch, ior in enumerate(iors):
+                col[..., ch] = sample(self.bg[..., ch], *self._coords(ior, wave))
         # Beer–Lambert-style colored transmission in linear light. color describes
         # per-channel transmission at unit absorption depth, not an overlay fill.
-        mix=np.clip(.72*self.xx/self.w+.28*self.yy/self.h,0,1)
-        trans=np.clip(rgb(m.color)[None,None,:]*(1-mix[...,None])+rgb(m.color2)[None,None,:]*mix[...,None],.025,1)
-        path=m.density*m.thickness*(.72+.28*np.sin(t*np.pi/2))/np.maximum(np.cos(refr),.5)
-        col*=np.power(trans,path[...,None])
+        if self.trans is not None:
+            refr=np.arcsin(np.clip(self.sini/m.ior,-1,1))
+            path=m.density*m.thickness*(.72+.28*np.sin(t*np.pi/2))/np.maximum(np.cos(refr),.5)
+            col*=np.power(self.trans,path[...,None])
         # Directional Fresnel-inspired edge highlights; transparent center.
         contrast=min(1.6,((m.ior-1)/.48)**.75) if m.ior>1 else 0
         facing=self.nx*math.cos(angle)+self.ny*math.sin(angle)
@@ -163,8 +391,15 @@ class Surface:
         shade=contrast*(.115*bottom*shoulder+.052*bottom*outer)
         col=col*(1-shade[...,None])
         col=col+(1-col)*np.clip(shine[...,None],0,.9)
+        col = _reading_backing(col, m.readable, d, self.alpha)
         result=np.concatenate([srgb(col),self.alpha[...,None]],axis=2)
         return Image.fromarray(np.uint8(np.clip(result*255+.5,0,255)),"RGBA")
+
+def gif_timing(frames, fps):
+    """GIF stores centiseconds. Round timestamps to avoid accumulating drift."""
+    ticks = [round(i * 100 / fps) for i in range(frames+1)]
+    return [10*(b-a) for a,b in zip(ticks,ticks[1:])]
+
 
 def render_material(background,output,rect,preset="crystal",overrides=None,mask=None,frames=24,fps=12,*,wps_export=False):
     with Image.open(background) as im:
@@ -178,9 +413,10 @@ def render_material(background,output,rect,preset="crystal",overrides=None,mask=
         if type(frames)!=int or type(fps)!=int or not 8<=frames<=60 or not 4<=fps<=30 or g.w*g.h*frames>25_000_000:raise ValueError("Animation limit exceeded")
         from glass import gif_frame
         imgs=[gif_frame(g.frame(i*2*math.pi/frames,True)) for i in range(frames)]
-        imgs[0].save(out,save_all=True,append_images=imgs[1:],duration=round(1000/fps/10)*10,loop=0,disposal=2,transparency=255,optimize=False)
+        imgs[0].save(out,save_all=True,append_images=imgs[1:],duration=gif_timing(frames,fps),loop=0,disposal=2,transparency=255,optimize=False)
     elif out.suffix.lower()==".png":g.frame().save(out)
     else:raise ValueError("Expected PNG or GIF output")
+    return g.sample_bounds(animate=out.suffix.lower()==".gif")
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("background");p.add_argument("output");p.add_argument("rect",nargs=4,type=int)
