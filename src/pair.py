@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from animation import host_options, host_parser, motion_frames
-from materials import Surface, gif_timing, material, rounded_field
+from materials import Surface, gif_timing, material, rounded_field, shared_gif_frames
 from morph_bake import ease, smooth_union
 
 
@@ -77,7 +77,7 @@ class Pair:
         # either card. Use a card-sized nominal bevel instead of that height.
         if not m.rimpx:
             m = replace(m, rimpx=max(2., m.bevel * self.size))
-        self.surface = g = Surface(bg, self.box, m)
+        self.surface = g = Surface(bg, self.box, m, optical_size=self.size)
         u, v = (g.yy, g.xx) if self.vertical else (g.xx, g.yy)
         ra, rb = [max(.1, min(box[2:])*m.radius) for box in (a,b)]
         self.base = np.minimum(
@@ -128,34 +128,6 @@ def phase(m, t):
     return ease((distance-m.rest)/(.5*(1-m.apart)-m.rest))
 
 
-def _palette(frames):
-    # Share a palette across frames so a moving highlight in the gap cannot
-    # make stationary pixels flicker. Train it only on opaque, visible samples.
-    samples = []
-    for frame in frames:
-        pixels = np.asarray(frame).reshape(-1,4)
-        visible = pixels[pixels[:,3]>=128,:3]
-        samples.append(visible[::max(1,len(visible)//8192)])
-    strip = Image.fromarray(np.concatenate(samples).reshape(-1,1,3))
-    palette = strip.quantize(colors=255,method=Image.Quantize.MEDIANCUT)
-    colors = palette.getpalette()[:765]
-    # Pillow can return a short palette for scenes with few distinct colors.
-    colors.extend(colors[:3] * (256-len(colors)//3))
-    palette.putpalette(colors)
-    return palette
-
-
-def _indexed(frame, palette):
-    rgb = frame.convert("RGB").quantize(palette=palette,dither=Image.Dither.NONE)
-    codes = np.array(rgb)
-    codes[codes==255] = 0  # entry 255 duplicates color zero until masked below
-    codes[np.asarray(frame.getchannel("A"))<128] = 255
-    im = Image.fromarray(codes)
-    im.putpalette(palette.getpalette())
-    im.info["transparency"] = 255
-    return im
-
-
 def render_pair(background, output, rect, second, preset="crystal", overrides=None):
     """Write an embedded GIF, return its slide-relative bounds (x,y,w,h)."""
     m = material(preset, overrides)
@@ -166,10 +138,7 @@ def render_pair(background, output, rect, second, preset="crystal", overrides=No
     # Evaluate each optical state once, including repeated holds. The geometric
     # separation comes entirely from the actual selection, never from m.gap.
     states = [phase(m, min(i,count-i)/count) for i in range(count)]
-    unique = {k:scene.frame(k) for k in dict.fromkeys(states)}
-    palette = _palette(unique.values())
-    indexed = {k:_indexed(image, palette) for k,image in unique.items()}
-    frames = [indexed[k] for k in states]
+    frames = shared_gif_frames(scene.surface, states, scene.frame)
     frames[0].save(output,format="GIF",save_all=True,append_images=frames[1:],loop=0,
                    disposal=2,background=255,transparency=255,optimize=False,
                    duration=gif_timing(count,count/m.period))

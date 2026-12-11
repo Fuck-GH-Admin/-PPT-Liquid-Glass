@@ -34,10 +34,20 @@ class AdapterContract(unittest.TestCase):
     def test_ribbon_materials_match_python(self):
         ribbon = ET.parse(ROOT / "office" / "customUI.xml")
         names = [control.get("tag") for control in ribbon.iter()
-                 if control.get("onAction") == "LGQuickPreset"]
+                 if control.get("onAction") in ("LGLiquid", "LGCrystal", "LGQuickPreset")]
         self.assertCountEqual(names, PRESETS)
         accepted = re.search(r'"\|([a-z|]+)\|"', procedure("IsMaterial")).group(1)
         self.assertCountEqual(accepted.split("|"), names)
+
+    def test_liquid_default_and_existing_materials(self):
+        self.assertIn('Private Const DEFAULT_OPTICAL As String = "liquid"', VBA)
+        self.assertIn('ApplyGlass DEFAULT_OPTICAL, "static"', procedure("LGLiquid"))
+        self.assertIn('ApplyGlass "crystal", "static"', procedure("LGCrystal"))
+        self.assertIn('ApplyGlass "clear", "flow"', procedure("LGFlow"))
+        self.assertIn('If Not IsMaterial(p) Then p = DEFAULT_OPTICAL', procedure("LGMaterial"))
+        self.assertRegex(procedure("LGReadable"), r'If IsMaterial\(p\) Then\s+options = [^\n]+\s+Else\s+p = DEFAULT_OPTICAL')
+        self.assertRegex(procedure("RenderOne"), r'If studio Or kind = "fusion" Then\s+If Not IsMaterial\(material\) Then\s+material = DEFAULT_OPTICAL')
+        self.assertIn('If LCase$(sh.Tags.Item(PRESETKEY)) <> DEFAULT_OPTICAL', procedure("LGGroupProbe"))
 
     def test_material_ranges_match_python(self):
         validator = procedure("MaterialArgs")
@@ -181,6 +191,8 @@ class AdapterContract(unittest.TestCase):
         self.assertEqual(len(labels), 15)
         self.assertEqual(labels[5:11], ["淡入", "柔焦缩放", "水滴浮入", "横向流展", "凝结展开", "轻呼吸"])
         callback, build = procedure("LGAnimationGallery"), procedure("BuildGallerySlide")
+        self.assertEqual(labels[11:14], ["液态玻璃", "翡翠", "琥珀"])
+        self.assertIn('presets = Array(DEFAULT_OPTICAL, "jade", "amber")', build)
         self.assertIn("Set doc = Presentations.Add(msoTrue)", callback)
         self.assertIn("For i = 1 To 3", callback)
         self.assertIn("doc.Windows(1).View.GotoSlide 1", callback)
@@ -241,8 +253,11 @@ class RendererProcessTest(unittest.TestCase):
                        "--localbevel", "0.2", "--smooth", "0.5", "--profile", "0.9",
                        "--light", "245", "--rimpx", "12", "--readable", "1"]
             classic = ["--preset", "clear", "--strength", "1"]
+            liquid = ["--preset", "liquid", "--mask", str(mask)]
             motion = ["--frames", "12", "--fps", "12"]
             for script, ext, options in [
+                ("materials.py", "png", liquid + ["--rotation", "12"]),
+                ("animation.py", "gif", liquid + motion),
                 ("materials.py", "png", optical),
                 ("glass.py", "png", classic),
                 ("materials.py", "png", optical + ["--rotation", "12"]),
@@ -250,7 +265,7 @@ class RendererProcessTest(unittest.TestCase):
                 ("animation.py", "gif", optical + motion),
                 ("glass.py", "gif", classic + motion),
             ]:
-                with self.subTest(script=script, ext=ext):
+                with self.subTest(script=script, ext=ext, preset=options[1]):
                     self.assertIn("\\src\\" + script, procedure("RenderOne"))
                     output = tmp / (script + " output." + ext)
                     subprocess.run(

@@ -1,4 +1,6 @@
 """Opt-in desktop Chromium smoke test. Requires Playwright and a local browser."""
+import base64
+import io
 import json
 from pathlib import Path
 import os
@@ -24,6 +26,11 @@ def background(w=1280,h=720):
     return Image.fromarray(out.clip(0,255).astype('uint8'))
 
 
+def preview_pixels(src):
+    with Image.open(io.BytesIO(base64.b64decode(src.split(',')[-1]))) as png:
+        return np.asarray(png.convert('RGB'))
+
+
 def run(browser,folder):
     studio.LIBRARY=folder/'styles-v1.json'
     page=browser.new_page(viewport={'width':1350,'height':880},device_scale_factor=1)
@@ -37,16 +44,42 @@ def run(browser,folder):
     e=studio.Editor(bg,rect,"crystal",{})
     page.goto(e.start(launch=False))
     page.wait_for_selector('#apply:enabled')
-    assert page.locator('[data-key]').count()==12
+    assert page.locator('[data-key]').count()==13
+    assert page.locator('[data-key]').first.inner_text().strip()=='液态玻璃'
+    assert page.get_attribute('[data-key=crystal]','aria-pressed')=='true'
     page.click('#type')
     assert page.is_visible('#sample')
     page.wait_for_function("document.querySelector('#art').naturalWidth>0")
-    if os.environ.get("LG_SCREENSHOT"):
-        page.screenshot(path=os.environ["LG_SCREENSHOT"], full_page=True)
     current=page.get_attribute('#art','src')
     page.click('#before')
     assert not page.is_visible('#sample') and current!=page.get_attribute('#art','src')
     page.click('#before')
+    assert current==page.get_attribute('#art','src')
+    # The split view must neither apply a preset nor disturb undo history.
+    page.click('#compare')
+    page.wait_for_selector('#split:visible')
+    assert not page.is_visible('#art') and page.is_disabled('#apply') and page.is_disabled('#save')
+    if os.environ.get("LG_COMPARE_SCREENSHOT"):
+        page.screenshot(path=os.environ["LG_COMPARE_SCREENSHOT"], full_page=True)
+    page.keyboard.press('Control+Enter')
+    assert not e.done.is_set()
+    liquid=e.image(dict(preset='liquid'),True)['asset']
+    for position,expected in [('100',current),('0',liquid)]:
+        page.locator('#balance').fill(position)
+        src=page.locator('#split').evaluate('(canvas)=>canvas.toDataURL()')
+        np.testing.assert_allclose(preview_pixels(src),preview_pixels(expected),atol=1)
+    page.click('#compare')
+    assert page.is_disabled('#undo') and page.is_visible('#art') and page.is_enabled('#save')
+    assert current==page.get_attribute('#art','src')
+    page.click('#compare')
+    page.click('#pickLiquid')
+    page.wait_for_selector('#apply:enabled')
+    assert page.get_attribute('[data-key=liquid]','aria-pressed')=='true'
+    assert page.get_attribute('#art','src').split(',')[1]==liquid
+    if os.environ.get("LG_SCREENSHOT"):
+        page.screenshot(path=os.environ["LG_SCREENSHOT"], full_page=True)
+    page.click('#undo')
+    page.wait_for_selector('#apply:enabled')
     assert current==page.get_attribute('#art','src')
     # Force an older request to be in flight when the last choice is made.
     with page.expect_request('**/preview'):
@@ -93,6 +126,7 @@ def run(browser,folder):
     page.locator('#gap-value').blur()
     page.wait_for_selector('#apply:enabled')
     assert page.is_visible('#transport')
+    assert not page.is_visible('#compare')
     assert page.get_attribute('#scrub','max')=='17'
     page.locator('#scrub').fill('0')
     assert page.inner_text('#play')=='播放'

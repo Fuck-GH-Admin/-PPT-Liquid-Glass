@@ -2,7 +2,12 @@
 (function(root){
 "use strict";
 const OWNER="LG_OWNER", MODE="LG_MODE", PRESET="LG_PRESET", FILL="LG_ORIGINAL_FILL_VISIBLE", LINE="LG_ORIGINAL_LINE_VISIBLE", MATOPT="LG_MATERIAL_OPTIONS";
-const MATERIALS=["crystal","thin","thick","diamond","amber","jade","amethyst","aquamarine","rose","aurora","smoke","satin"];
+const DEFAULT_OPTICAL="liquid";
+const MATERIAL_LABELS={
+    liquid:"液态玻璃",crystal:"水晶玻璃",thin:"薄玻璃",thick:"厚玻璃",diamond:"钻石",amber:"琥珀",
+    jade:"翡翠",amethyst:"紫水晶",aquamarine:"海蓝宝石",rose:"玫瑰",aurora:"极光",smoke:"烟晶",satin:"缎面"
+};
+const MATERIALS=Object.keys(MATERIAL_LABELS);
 let busy=false, options={strength:1, radius:null, blur:null, tint:null, duration:.65, loop:2};
 function getApp(){
     const app=root.Application || root.wps;
@@ -268,7 +273,7 @@ function style(c){
 }
 function opticalStyle(c){
     const preset=tag(c.sh,PRESET).toLowerCase();
-    return MATERIALS.includes(preset)?style(c):{preset:"crystal",options:{}};
+    return MATERIALS.includes(preset)?style(c):{preset:DEFAULT_OPTICAL,options:{}};
 }
 
 // Stamps are page-local. Include lower objects and every tracked glass member,
@@ -848,7 +853,8 @@ function copyStyle(){
     const c=selection();
     const data=style(c),link=data.mode==="static"?linkedId(c.sh):"";
     clipboard={data,link,doc:c.doc};
-    report(link?"已复制关联样式。套用到同一文稿的选区会加入关联。":"已复制 "+data.preset+" 样式。");
+    const label=MATERIAL_LABELS[data.preset]||data.preset;
+    report(link?"已复制关联样式。套用到同一文稿的选区会加入关联。":"已复制“"+label+"”样式。");
 }
 function verifyPage(doc,id){
     const live=page();
@@ -1175,17 +1181,19 @@ root.LGClear=()=>run(()=>apply("clear",false));
 root.LGFrost=()=>run(()=>apply("frost",false));
 root.LGBlue=()=>run(()=>apply("blue",false));
 root.LGFlow=()=>run(()=>apply("clear",true));
+root.LGLiquid=()=>run(()=>apply(DEFAULT_OPTICAL,false));
 root.LGCrystal=()=>run(()=>apply("crystal",false));
 for(const preset of MATERIALS){
     const code=preset[0].toUpperCase()+preset.slice(1);
     root["LGQuick"+code]=()=>run(()=>apply(preset,false));
 }
 root.LGMaterial=()=>run(()=>{
-    const c=selection();
-    const preset=root.prompt("材质：crystal 水晶 / thin 薄玻璃 / thick 厚玻璃 / diamond 高折射 / amber 琥珀 / jade 翡翠 / amethyst 紫晶 / aquamarine 海蓝 / rose 玫瑰 / aurora 极光 / smoke 烟晶 / satin 磨砂",MATERIALS.includes(tag(c.sh,PRESET).toLowerCase())?tag(c.sh,PRESET).toLowerCase():"crystal");
+    const c=selection(),current=tag(c.sh,PRESET).toLowerCase();
+    const choices=MATERIALS.map(key=>key+" "+MATERIAL_LABELS[key]).join(" / ");
+    const preset=root.prompt("材质："+choices,MATERIALS.includes(current)?current:DEFAULT_OPTICAL);
     if(preset===null)return;
     if(!MATERIALS.includes(preset))throw Error("未知材质。");
-    const prior=tag(c.sh,PRESET).toLowerCase()===preset?JSON.stringify(readMaterial(tag(c.sh,MATOPT))):"";
+    const prior=current===preset?JSON.stringify(readMaterial(tag(c.sh,MATOPT))):"";
     const value=root.prompt("输入 JSON 参数（留 {} 使用预设）：thickness 厚度 0.05–3，ior 折射率 1–2.4，bevel 倒角 0.035–0.5，roughness 粗糙度 0–1，color/color2 色彩 #RRGGBB，density 吸收 0–2，dispersion 色散 0–0.04，reflection 反射 0–1.5，radius 文本框圆角 0–0.5，localbevel 局部倒角、smooth 平滑和 profile 折射曲线均为 0–1，light 光向 0–360，rimpx 边缘像素 0–512，readable 衬底 0/1/2。动画 rest 首尾停留 0–0.25、apart 分开停留 0–0.35、bridge 融合桥宽 0–0.5、gap 分离间隙 0.02–0.4、period 周期 1–4 秒。",prior||"{}");
     if(value===null)return;
     const opts=JSON.parse(value);

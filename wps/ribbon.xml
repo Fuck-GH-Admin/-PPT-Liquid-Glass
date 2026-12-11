@@ -2,10 +2,10 @@
 <customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃">
+      <button id="lgLiquid" label="液态玻璃" onAction="LGLiquid" screentip="根据当前底图生成液态玻璃，可同时选择多个形状。"/>
       <button id="lgStudio" label="材质工作台" onAction="LGStudio" screentip="在本机浏览器预览，确认后应用。若未自动打开，再点一次可复制地址。"/>
-      <button id="lgCrystal" label="水晶玻璃" onAction="LGCrystal"/>
       <menu id="lgPresets" label="琉璃预设" screentip="可多选形状，每个形状独立组合">
-        <button id="lgQuickCrystal" label="水晶" onAction="LGQuickCrystal"/>
+        <button id="lgCrystal" label="水晶玻璃" onAction="LGCrystal"/>
         <button id="lgQuickThin" label="薄玻璃" onAction="LGQuickThin"/>
         <button id="lgQuickThick" label="厚玻璃" onAction="LGQuickThick"/>
         <button id="lgQuickDiamond" label="钻石" onAction="LGQuickDiamond"/>
@@ -22,7 +22,7 @@
     <group id="lgStyle" label="样式">
       <button id="lgCopyStyle" label="复制材质" onAction="LGCopyStyle"/>
       <button id="lgPasteStyle" label="粘贴材质" onAction="LGPasteStyle" screentip="可多选。同一文稿内也会带入已有的样式关联。"/>
-      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按首字颜色加浅衬或深衬，再点关闭。普通形状与经典玻璃将转为水晶。"/>
+      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按首字颜色加浅衬或深衬，再点关闭。普通形状与经典玻璃将转为液态玻璃。"/>
     </group>
     <group id="lgLink" label="文稿联动">
       <button id="lgLinkStyle" label="关联样式" onAction="LGLinkStyle" screentip="选中一组或多组静态玻璃，建立关联，保留当前外观。"/>
@@ -34,7 +34,7 @@
     </group>
     <group id="lgLoop" label="循环动图">
       <button id="lgPair" label="双卡粘连" onAction="LGPair" screentip="选两个图层相邻的静态琉璃文本框，用下层材质在下一页制作双卡动图。"/>
-      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="用当前琉璃材质生成单组动图，未设置材质时使用水晶。"/>
+      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="用当前琉璃材质生成单组动图，未设置材质时使用液态玻璃。"/>
       <button id="lgFlow" label="流动玻璃" onAction="LGFlow" screentip="嵌入循环折射动画"/>
     </group>
     <group id="lgAnimation" label="整组动画">

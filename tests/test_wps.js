@@ -45,6 +45,47 @@ async function staticLifecycle(){
     assert.equal(sh.Fill.Visible,-1);assert.equal(sh.Line.Visible,0);assert.equal(sh.Tags.map.size,0);
     assert.deepEqual(m.alerts,[]);clean(m);
 }
+async function liquidPreset(){
+    const m=mock(),{s,sh,calls,alerts}=m;
+    await LGLiquid();
+    const g=s.Shapes.Item(2),mat=checkGroup(g,sh);
+    assert.equal(value(sh,"PRESET"),"liquid");
+    assert.deepEqual(opts(sh),{});
+    g.Rotation=18;await LGRefresh();
+    assert.equal(calls.at(-1).preset,"liquid");assert.equal(calls.at(-1).rotation,18);
+    assert.equal(checkGroup(g,sh),mat);
+    g.Rotation=0;
+    await LGQuickCrystal();await LGRefresh();await LGReadable();
+    assert.equal(value(sh,"PRESET"),"crystal");
+    assert.equal(opts(sh).readable,1);
+    await LGQuickLiquid();await LGCopyStyle();
+    assert.match(alerts.pop(),/已复制“液态玻璃”样式/);
+    const other=s.add(17,436,100,300,150);
+    other.Select();await LGPasteStyle();
+    assert.equal(value(other,"PRESET"),"liquid");
+    assert.deepEqual(opts(other),{});
+    assert.equal(sh.TextFrame.TextRange.Text,"original");
+    assert.deepEqual(alerts,[]);clean(m);
+}
+async function opticalDefaults(){
+    const m=mock(),{s,sh,calls,alerts,faults}=m;
+    faults.fetch=d=>d.mode==="editor"?ok({editor:"123",url:"http://127.0.0.1/"}):ok({status:"cancelled"});
+    await LGStudio();
+    assert.equal(calls[0].preset,"liquid");assert.equal(s.Shapes.Item(2),sh);
+    delete faults.fetch;
+    const prompt=global.prompt,defaults=[];
+    try{
+        global.prompt=(_,value)=>{defaults.push(value);return value};
+        await LGMaterial();
+    }finally{global.prompt=prompt}
+    assert.deepEqual(defaults,["liquid","{}"]);assert.equal(value(sh,"PRESET"),"liquid");
+    await LGClear();await LGReadable();
+    assert.equal(value(sh,"PRESET"),"liquid");assert.equal(opts(sh).readable,1);
+    await LGRemove();sh.Select();await LGFusion();
+    assert.equal(value(sh,"PRESET"),"liquid");assert.equal(value(sh,"MODE"),"fusion");
+    checkGroup(s.Shapes.Item(2),sh,true);
+    assert.deepEqual(alerts,[]);clean(m);
+}
 async function animation(){
     const m=mock(),{s,sh}=m;
     const flow=await apply("blue",true);
@@ -548,7 +589,7 @@ async function pair(){
     const xml=fs.readFileSync(require.resolve("../wps/ribbon.xml"),"utf8");
     const callbacks=[...xml.matchAll(/onAction="(\w+)"/g)].map(m=>m[1]);
     for(const name of callbacks)assert.equal(typeof global[name],"function",name);
-    for(const name of ["LGPair","LGLinkStyle","LGSyncStyle","LGUnlinkStyle","LGAscend","LGCascade",
+    for(const name of ["LGLiquid","LGCrystal","LGPair","LGLinkStyle","LGSyncStyle","LGUnlinkStyle","LGAscend","LGCascade",
                        "LGFade","LGZoom","LGWipe","LGExpand","LGShimmer"])
         assert.ok(callbacks.includes(name),name);
     const ids=[...xml.matchAll(/ id="(\w+)"/g)].map(m=>m[1]);
@@ -560,7 +601,7 @@ async function pair(){
         assert.throws(()=>serializeMaterial(invalid));
     }
     assert.throws(()=>readMaterial("__proto__=1"));
-    for(const test of [staticLifecycle,animation,legacy,damage,failures,multiPreset,styles,studio,studioFusion,automatic,rotation,linked,pair,nativePresets,cascade,outOfOrderHost]){
+    for(const test of [staticLifecycle,liquidPreset,opticalDefaults,animation,legacy,damage,failures,multiPreset,styles,studio,studioFusion,automatic,rotation,linked,pair,nativePresets,cascade,outOfOrderHost]){
         await test();console.log("WPS mock passed - "+test.name);
     }
 })().catch(e=>{console.error(e);process.exitCode=1});

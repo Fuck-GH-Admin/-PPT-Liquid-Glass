@@ -205,9 +205,13 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(values[0], texels[0,-1])
 
     def test_options_and_presets(self):
-        self.assertEqual(len(PRESETS), 12)
+        self.assertEqual(len(PRESETS), 13)
         for preset in PRESETS:
             m = material(preset)
+            if preset=="liquid":
+                self.assertEqual((m.localbevel,m.smooth,m.profile,m.rimpx,m.readable),(1,.5,.82,0,0))
+                self.assertEqual(m.light,231)
+                continue
             self.assertEqual((m.localbevel,m.smooth,m.profile,m.rimpx,m.readable),
                              (1,.5,0,0,0))
             self.assertAlmostEqual(math.radians(m.light)-2*math.pi, -2)

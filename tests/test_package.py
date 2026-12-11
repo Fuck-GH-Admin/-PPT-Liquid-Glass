@@ -9,7 +9,7 @@ class PackageTest(unittest.TestCase):
         source=(ROOT/"office/LiquidGlass.bas").read_text()
         callbacks=[e.get("onAction") for e in xml.iter() if e.get("onAction")]
         expected = {
-            "LGClear", "LGFrost", "LGBlue", "LGFlow", "LGCrystal", "LGMaterial",
+            "LGClear", "LGFrost", "LGBlue", "LGFlow", "LGLiquid", "LGCrystal", "LGMaterial",
             "LGRefresh", "LGRemove", "LGSettings", "LGFade", "LGZoom", "LGShimmer",
             "LGQuickPreset", "LGStudio", "LGFusion", "LGReadable", "LGCopyStyle",
             "LGPasteStyle", "LGRefreshPage", "LGRefreshAll", "LGStylePage",
@@ -19,9 +19,24 @@ class PackageTest(unittest.TestCase):
         ids = [e.get("id") for e in xml.iter() if e.get("id")]
         self.assertEqual(len(set(ids)), len(ids))
         self.assertEqual(set(callbacks), expected)
-        self.assertEqual({e.get("tag") for e in xml.iter() if e.get("onAction") == "LGQuickPreset"},
-                         set("crystal thin thick diamond amber jade amethyst aquamarine rose aurora smoke satin".split()))
         for c in callbacks:self.assertRegex(source,rf"Public Sub {c}\(control As IRibbonControl\)")
+
+    def test_material_controls_on_both_hosts(self):
+        presets = "crystal thin thick diamond amber jade amethyst aquamarine rose aurora smoke satin".split()
+        for path in ("office/customUI.xml", "wps/ribbon.xml"):
+            with self.subTest(path=path):
+                group = E.parse(ROOT / path).find(".//{*}group[@id='lgMaterials']")
+                self.assertEqual([button.get("onAction") for button in group[:2]], ["LGLiquid", "LGStudio"])
+                self.assertEqual(group[0].get("label"), "液态玻璃")
+                menu = group.find("{*}menu")
+                self.assertEqual(menu[0].get("onAction"), "LGCrystal")
+                self.assertEqual(menu[0].get("label"), "水晶玻璃")
+                if path.startswith("office/"):
+                    self.assertEqual([item.get("tag") for item in menu], presets)
+                else:
+                    self.assertEqual([item.get("onAction") for item in menu[1:]],
+                                     ["LGQuick" + preset.capitalize() for preset in presets[1:]])
+
     def test_ribbon_zip(self):
         with tempfile.TemporaryDirectory() as d:
             a,b,c=[Path(d)/f"{x}.ppam" for x in "abc"]

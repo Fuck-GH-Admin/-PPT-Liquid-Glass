@@ -10,6 +10,7 @@ on:
       - 'tests/*.py'
       - 'tools/audit_groups.py'
       - 'tools/motion_probe.py'
+      - 'demo/v06/**'
       - 'demo/v05/**'
       - 'demo/v04/**'
       - 'tests/*.js'

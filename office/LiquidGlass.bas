@@ -9,6 +9,7 @@ Private Const PRESETKEY As String = "LG_PRESET"
 Private Const FILLKEY As String = "LG_ORIGINAL_FILL_VISIBLE"
 Private Const LINEKEY As String = "LG_ORIGINAL_LINE_VISIBLE"
 Private Const MATOPT As String = "LG_MATERIAL_OPTIONS"
+Private Const DEFAULT_OPTICAL As String = "liquid"
 
 Private Const ROLEKEY As String = "LG_ROLE"
 Private Const INSTANCEKEY As String = "LG_INSTANCE"
@@ -53,8 +54,11 @@ Public Sub LGFlow(control As IRibbonControl)
     ApplyGlass "clear", "flow"
 End Sub
 Private Function IsMaterial(ByVal p As String) As Boolean
-    IsMaterial = InStr(1, "|crystal|thin|thick|diamond|amber|jade|amethyst|aquamarine|rose|aurora|smoke|satin|", "|" & p & "|", vbBinaryCompare) > 0 And Len(p) > 0 And InStr(p, "|") = 0
+    IsMaterial = InStr(1, "|liquid|crystal|thin|thick|diamond|amber|jade|amethyst|aquamarine|rose|aurora|smoke|satin|", "|" & p & "|", vbBinaryCompare) > 0 And Len(p) > 0 And InStr(p, "|") = 0
 End Function
+Public Sub LGLiquid(control As IRibbonControl)
+    ApplyGlass DEFAULT_OPTICAL, "static"
+End Sub
 Public Sub LGCrystal(control As IRibbonControl)
     ApplyGlass "crystal", "static"
 End Sub
@@ -63,8 +67,8 @@ Public Sub LGMaterial(control As IRibbonControl)
     Dim p As String, v As String, sh As Shape, sl As Slide, prior As String
     Set sh = SelectedSource(sl)
     p = LCase$(sh.Tags.Item(PRESETKEY))
-    If Not IsMaterial(p) Then p = "crystal"
-    p = LCase$(Trim$(InputBox("Preset: crystal / thin / thick / diamond / amber / jade / amethyst / aquamarine / rose / aurora / smoke / satin", "Glass material library", p)))
+    If Not IsMaterial(p) Then p = DEFAULT_OPTICAL
+    p = LCase$(Trim$(InputBox("Preset: liquid / crystal / thin / thick / diamond / amber / jade / amethyst / aquamarine / rose / aurora / smoke / satin", "Glass material library", p)))
     If p = "" Then Exit Sub
     If Not IsMaterial(p) Then Err.Raise vbObjectError + 70, , "Unknown material"
     prior = "preset"
@@ -617,7 +621,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
         custom = LCase$(sh.Tags.Item(MATOPT))
         If studio Or kind = "fusion" Then
             If Not IsMaterial(material) Then
-                material = "crystal"
+                material = DEFAULT_OPTICAL
                 custom = "preset"
             End If
         Else
@@ -1290,7 +1294,7 @@ Public Sub LGReadable(control As IRibbonControl)
     If IsMaterial(p) Then
         options = LCase$(sh.Tags.Item(MATOPT))
     Else
-        p = "crystal"
+        p = DEFAULT_OPTICAL
         kind = "static"
     End If
     If options <> "" And options <> "preset" Then
@@ -1529,7 +1533,7 @@ End Sub
 Private Function GalleryLabels(ByVal control As IRibbonControl) As Variant
     Dim labels As Variant
     If control Is Nothing Then
-        labels = Split("Soft entrances|Reveal and breathe|Staggered entrance|Press Space for each effect|Press Space once for all three|Fade|Faded zoom|Ascend|Wipe|Expand|Breathe|Crystal|Jade|Amber|Unavailable", "|")
+        labels = Split("Soft entrances|Reveal and breathe|Staggered entrance|Press Space for each effect|Press Space once for all three|Fade|Faded zoom|Ascend|Wipe|Expand|Breathe|Liquid glass|Jade|Amber|Unavailable", "|")
     Else
         labels = Split(control.Tag, "|")
     End If
@@ -1617,7 +1621,7 @@ Private Sub BuildGallerySlide(ByVal doc As Presentation, ByVal pageNo As Long, B
     Dim presets As Variant, kinds As Variant, i As Long, pos As Long, caption As String, x As Single
     Set s = doc.Slides.Add(pageNo, ppLayoutBlank)
     GalleryBackdrop s, pageNo, labels
-    presets = Array("crystal", "jade", "amber")
+    presets = Array(DEFAULT_OPTICAL, "jade", "amber")
     kinds = Array(msoAnimEffectFade, msoAnimEffectFadedZoom, msoAnimEffectAscend, msoAnimEffectWipe, msoAnimEffectExpand, msoAnimEffectGrowShrink)
     For i = 0 To 2
         pos = (pageNo - 1) * 3 + i
@@ -1830,6 +1834,9 @@ Public Function LGGroupProbe() As String
     plateId = plate.Id
     AnimateOne s, frame, msoAnimEffectFade
     Set result = RenderOne(s, frame, "amber", "static", "readable=1;profile=0.2")
+    phase = "switch to liquid glass and refresh in place"
+    Set result = RenderOne(s, result, DEFAULT_OPTICAL, "static")
+    Set result = RenderOne(s, result, "", "")
     InspectPair result, sh, plate
     If result.Id <> initialId Or plate.Id <> plateId Or result.Tags.Item(INSTANCEKEY) <> uid Then Reject "Static component was replaced."
     If s.TimeLine.MainSequence.Count <> 1 Then Reject "Expected one group animation."
@@ -1863,6 +1870,7 @@ Public Function LGGroupProbe() As String
     Set frame = s.Shapes(2)
     Resolve s, frame, sh, plate
     If frame.Tags.Item(INSTANCEKEY) <> uid Or sh.TextFrame.TextRange.Text <> "Edited" Then Reject "Component did not persist."
+    If LCase$(sh.Tags.Item(PRESETKEY)) <> DEFAULT_OPTICAL Then Reject "Liquid material did not persist."
     If plate.Fill.Type <> msoFillPicture Or s.TimeLine.MainSequence(1).Shape.Id <> frame.Id Then Reject "Picture or animation did not persist."
     phase = "manual ungroup protection"
     Set members = frame.Ungroup
@@ -1872,7 +1880,7 @@ Public Function LGGroupProbe() As String
     blocked = Err.Number <> 0
     On Error GoTo Failed
     If Not blocked Or s.Shapes.Count <> 4 Then Reject "Detached layer accepted."
-    LGGroupProbe = "PASS: groups, rotation, style sync, paired cards, copy, formatting, seven native presets, static refresh, GIF, PPTX reopen, detached-layer protection."
+    LGGroupProbe = "PASS: groups, rotation, style sync, paired cards, copy, formatting, seven native presets, liquid glass, static refresh, GIF, PPTX reopen, detached-layer protection."
 CleanUp:
     On Error Resume Next
     If Not doc Is Nothing Then

@@ -9,6 +9,7 @@ import argparse, json, math, re
 from pose import Pose
 import numpy as np
 from PIL import Image, ImageFilter
+from scipy.special import erfc
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 @dataclass(frozen=True)
@@ -35,7 +36,17 @@ class Material:
     gap: float = .11           # open space as a fraction of the long side
     period: float = 2.         # seconds per split / join loop
 
+class Liquid(Material):
+    """Thin, environment-lit surface. The preset name selects this renderer.
+
+    No extra data field: the existing Office tag and studio JSON stay portable.
+    """
+
+
 PRESETS={
+ "liquid":Liquid(thickness=1.16,ior=1.45,bevel=.19,roughness=.095,
+                 density=.26,dispersion=.004,reflection=1.0,radius=.5,
+                 profile=.82,light=231),
  "crystal":Material(),
  "thin":Material(thickness=.32,bevel=.11,reflection=.72),
  "thick":Material(thickness=1.65,bevel=.32,ior=1.52),
@@ -186,7 +197,7 @@ _SOURCE_Z = (61,53.1,48.2,44.3,41.8,39.4,37.839,35.557,33.88,32.05,
              30.728,29.459,28.586,27.767,28.075,29.458,32.196,36)
 
 
-def measured_shift(depth, width):
+def measured_shift(depth, width, *, soften=True):
     """Displacement in local pixels, relative to the unwarped sample.
 
     Interpolate *source positions*, not offsets. The final segment joins a
@@ -200,7 +211,7 @@ def measured_shift(depth, width):
     end = (1 - u)**2 * ((1 + 2*u) * (32.196 - 31.5)
                         + u * (32.196 - 29.458 - 4.5))
     delta = np.where(ref < 31.5, source - ref, end)
-    return np.maximum(delta, 0) * (width / 43.2) * _ease(z / 1.5)
+    return np.maximum(delta, 0) * (width / 43.2) * (_ease(z / 1.5) if soften else 1.)
 
 
 def _reading_backing(col, mode, depth, coverage):
@@ -236,7 +247,7 @@ def _reading_backing(col, mode, depth, coverage):
 
 class Surface:
     """A reusable backdrop and a signed-distance surface in output pixels."""
-    def __init__(self, background, rect, m, mask=None, *, sdf=None, rotation=0):
+    def __init__(self, background, rect, m, mask=None, *, sdf=None, rotation=0, optical_size=None):
         self.m = m
         self.x, self.y, self.w, self.h = map(int, rect)
         x, y, w, h = self.x, self.y, self.w, self.h
@@ -245,7 +256,18 @@ class Surface:
                 x+w > W or y+h > H or W*H > 4_000_000 or w*h > 1_600_000):
             raise ValueError("Material rectangle or background too large / outside slide")
         self.pose = Pose(rect,background.size,rotation)
-        self.s = min(w, h)
+        self.liquid = isinstance(m, Liquid)
+        self.s = optical_size if self.liquid and optical_size else min(w,h)
+        self.masked = mask is not None
+        # A host picture must keep the exact dimensions of the source group.
+        # Reserve a falloff band inside generated geometry only. Never erode
+        # an imported silhouette, its holes or its original antialiasing.
+        self.inset = .083*self.s if self.liquid and not self.masked else 0.
+        if self.liquid:
+            if self.pose.degrees:
+                self.slide = background.convert("RGB")
+            else:
+                self.under = background.crop((x,y,x+w,y+h)).convert("RGB")
         self.xx, self.yy = np.meshgrid(np.arange(w, dtype=np.float32) + .5,
                                       np.arange(h, dtype=np.float32) + .5)
         # Transmission varies with the local optical path, but its colour
@@ -273,7 +295,7 @@ class Surface:
             if alpha is not None:
                 raise ValueError("A coverage map needs a signed distance field")
             sd = rounded_field(self.xx, self.yy, self.w, self.h, max(.1, self.m.radius * self.s))
-            self._set_field(sd, np.clip(.5 - sd, 0, 1), custom=False)
+            self._set_field(sd, np.clip(.5 - sd, 0, 1), custom=False, reserve=True)
             return
         sd = np.asarray(sdf, dtype=np.float32)
         if sd.shape != (self.h, self.w) or not np.isfinite(sd).all():
@@ -282,16 +304,22 @@ class Surface:
         # Limit them before differencing to keep finite float32 fields safe.
         extent = math.hypot(self.w, self.h) + 1
         sd = np.clip(sd, -extent, extent)
+        reserve = alpha is None
         if alpha is None:
             alpha = np.clip(.5 - sd, 0, 1)
         else:
             alpha = np.asarray(alpha, dtype=np.float32)
             if alpha.shape != sd.shape or not (alpha.min() >= 0 and alpha.max() <= 1):
                 raise ValueError("Expected a matching coverage map in 0..1")
-        self._set_field(sd, alpha, custom=True)
+        self._set_field(sd, alpha, custom=True, reserve=reserve)
 
-    def _set_field(self, sd, alpha, custom):
+    def _set_field(self, sd, alpha, custom, reserve=False):
         m = self.m
+        self.margin = self.inset if reserve else 0.
+        if self.margin:
+            sd = sd + self.margin
+            alpha = np.clip(.5 - sd, 0, 1)
+        self.sd = sd
         self.alpha = alpha
         self.d = np.maximum(-sd, 0)
         requested = max(.5, m.rimpx) if m.rimpx else max(2, self.s * m.bevel)
@@ -323,7 +351,7 @@ class Surface:
             slope = np.minimum(length, slope * 2)
         self.theta = np.arctan(slope)
         self.sini = np.sin(self.theta)
-        self.fold = measured_shift(self.d, self.rim_map) if m.profile else None
+        self.fold = measured_shift(self.d, self.rim_map, soften=not self.liquid) if m.profile else None
 
     def _coords(self, ior, wave):
         m = self.m
@@ -337,11 +365,16 @@ class Surface:
             # Scale continuously toward zero bending as the IOR approaches 1.
             gain = (1 - 1/ior) / (1 - 1/1.48) * m.thickness
             offset = (1 - m.profile) * offset + m.profile * self.fold * gain
+        if self.liquid:
+            # A shallow meniscus rolls the image into the rim. Bound the
+            # excursion even on narrow strokes. The central plane is 1:1.
+            cap = 2.3 * self.rim_map
+            offset = cap * np.tanh(offset / cap) * _ease((1-self.t)/.52)
         offset *= wave
         x = self.x + self.xx - .5 - self.nx*offset
         y = self.y + self.yy - .5 - self.ny*offset
         lens = .036 * (ior - 1) * m.thickness * (1 - m.profile)
-        if lens:
+        if lens and not self.liquid:
             x -= (self.xx-self.w/2)*lens
             y -= (self.yy-self.h/2)*lens
         return self.pose.samples(x,y)
@@ -355,7 +388,7 @@ class Surface:
     def sample_bounds(self, animate=False):
         """Conservative half-open source box, including blur and RGB separation.
 
-        Each coordinate is affine in wave. The two extrema cover all animation
+        Each transmitted coordinate is affine in wave. The two extrema cover all animation
         phases. Include the neighbouring texel of bilinear reads, and expand
         for Pillow's three extended box passes before clipping to the slide.
         """
@@ -366,9 +399,88 @@ class Surface:
                 x, y = self._coords(ior, wave)
                 x0, y0 = min(x0, float(x.min())), min(y0, float(y.min()))
                 x1, y1 = max(x1, float(x.max())), max(y1, float(y.max()))
+        if self.liquid and self.m.reflection and self.m.ior > 1:
+            x, y = self._environment_coords()
+            x0, y0 = min(x0, float(x.min())), min(y0, float(y.min()))
+            x1, y1 = max(x1, float(x.max())), max(y1, float(y.max()))
         pad = 3 * math.ceil(self.blur_radius + 1) + 1
         return (max(0, math.floor(x0) - pad), max(0, math.floor(y0) - pad),
                 min(W, math.ceil(x1) + pad + 1), min(H, math.ceil(y1) + pad + 1))
+
+    def _environment_coords(self):
+        # Follow the outward normal into the surrounding slide. Backtrack
+        # progressively as the surface becomes tangent to the centre plane.
+        reach = self.rim_map * (1.06 - .94 * self.t)
+        return self.pose.samples(self.x+self.xx-.5+self.nx*reach,
+                                 self.y+self.yy-.5+self.ny*reach)
+
+    def _liquid_frame(self, col, angle):
+        m, d, t = self.m, self.d, self.t
+        facing = self.nx*math.cos(angle) + self.ny*math.sin(angle)
+        key = np.maximum(facing, 0)
+        far = np.maximum(-facing, 0)
+        contrast = min(1.4, ((m.ior-1)/.43)**.75)
+        # Short absorption path below the lip, strongest away from the key.
+        # Keep the two flanks open. No second stroke at the inner bevel.
+        arch = np.exp(-((t-.20)/.26)**2)
+        width = np.maximum(.75, self.rim_map*.044)
+        lip = np.exp(-((d-.67*width)/width)**2)
+        shade = contrast*(arch*(.07+.15*far+.045*key) + .19*lip*(1-key))
+        col *= 1-shade[...,None]
+        if contrast and m.reflection:
+            # Schlick angular response, with two unequal, directional softboxes.
+            # Sample the slide in linear RGB before adding the light sources.
+            f0 = ((m.ior-1)/(m.ior+1))**2
+            fresnel = f0 + (1-f0)*(1-np.cos(self.theta))**5
+            env = sample(self.bg, *self._environment_coords())
+            weight = np.minimum(.74, m.reflection*contrast*(fresnel+.22*arch)*(1-t))
+            col += (env-col)*weight[...,None]
+            # Narrow incident glint and a weaker, slightly inset return.
+            glint = np.exp(-((d-1.65*width)/(1.16*width))**2)
+            # A finite source tapers along a straight side as well as around
+            # a corner. Use each pixel's tangent coordinate in slide light.
+            across = ((self.xx/self.w-.5)*math.sin(angle) -
+                      (self.yy/self.h-.5)*math.cos(angle))
+            aperture = .19+.81*np.exp(-((across+.025)/.37)**2)
+            keylight = (.009+(1.24*key**4+.16*far**8)*aperture)*lip
+            returnlight = .64*far**5*glint*aperture
+            sheen = .048*key**4*arch + .025*far**6*np.exp(-((t-.33)/.19)**2)
+            shine = contrast*m.reflection*(keylight+returnlight+sheen+.006)
+            col += (1-col)*np.minimum(shine,.98)[...,None]
+        col = _reading_backing(col, m.readable, d, self.alpha)
+        body = srgb(col)
+        alpha = self.alpha
+        if self.margin and contrast:
+            # Gaussian half-plane approximation for contact and cast shadows.
+            # Both die out before the picture boundary, including on rotation.
+            u = self.sd/self.margin
+            shadow = .10*erfc((u+.07*facing)/.24) + .105*erfc((u+.34*facing)/.55)
+            shadow *= _ease((1-u)/.32)*contrast*(1-alpha)
+            shadow_rgb = np.array([.024,.068,.148],np.float32)
+            # Write straight RGBA for slide hosts. Do not bake the underlying
+            # slide into partially transparent PNG pixels.
+            total = alpha+shadow
+            body = (body*alpha[...,None]+shadow_rgb*shadow[...,None])/np.maximum(total[...,None],1e-7)
+            alpha = total
+        rgba = np.concatenate([body,alpha[...,None]],axis=2)
+        return Image.fromarray(np.uint8(np.clip(rgba*255+.5,0,255)))
+
+    def gif_ready(self, image):
+        """Bake fractional coverage only for GIF's one-bit transparency."""
+        if not self.liquid:
+            return image
+        if self.pose.degrees:
+            # GIFs made from a rotated shape use local picture coordinates.
+            p = self.pose
+            a,b = p.c,-p.s
+            c,f = p.cx-a*self.w/2-b*self.h/2,p.cy+b*self.w/2-a*self.h/2
+            base = self.slide.transform(image.size,Image.Transform.AFFINE,
+                        (a,b,c,-b,a,f),Image.Resampling.BILINEAR)
+        else:
+            base = self.under.copy()
+        base.paste(image,(0,0),image)
+        base.putalpha(image.getchannel("A").point(lambda a: 255 if a>=4 else 0))
+        return base
 
     def frame(self,phase=0,animate=False):
         m=self.m;t=self.t;d=self.d
@@ -387,6 +499,8 @@ class Surface:
             refr=np.arcsin(np.clip(self.sini/m.ior,-1,1))
             path=m.density*m.thickness*(.72+.28*np.sin(t*np.pi/2))/np.maximum(np.cos(refr),.5)
             col*=np.power(self.trans,path[...,None])
+        if self.liquid:
+            return self._liquid_frame(col, angle)
         # Directional Fresnel-inspired edge highlights; transparent center.
         contrast=min(1.6,((m.ior-1)/.48)**.75) if m.ior>1 else 0
         facing=self.nx*math.cos(angle)+self.ny*math.sin(angle)
@@ -402,6 +516,58 @@ class Surface:
         col = _reading_backing(col, m.readable, d, self.alpha)
         result=np.concatenate([srgb(col),self.alpha[...,None]],axis=2)
         return Image.fromarray(np.uint8(np.clip(result*255+.5,0,255)),"RGBA")
+
+def _palette(frames):
+    # Share a palette across frames so a moving highlight in the gap cannot
+    # make stationary pixels flicker. Train it only on opaque, visible samples.
+    samples = []
+    for frame in frames:
+        pixels = np.asarray(frame).reshape(-1,4)
+        visible = pixels[pixels[:,3]>=128,:3]
+        samples.append(visible[::max(1,len(visible)//8192)])
+    pixels = np.concatenate(samples)
+    if not len(pixels):
+        pixels = np.zeros((1,3),np.uint8)
+    strip = Image.fromarray(pixels.reshape(-1,1,3))
+    palette = strip.quantize(colors=255,method=Image.Quantize.MEDIANCUT)
+    colors = palette.getpalette()[:765]
+    # Pillow can return a short palette for scenes with few distinct colors.
+    colors.extend(colors[:3] * (256-len(colors)//3))
+    palette.putpalette(colors)
+    return palette
+
+
+def _dither_map(size):
+    # Interleaved gradient noise in screen coordinates. Do not carry error
+    # from moving pixels into the stationary parts of a card or across frames.
+    x = np.arange(size[0],dtype=np.float32)[None,:]
+    y = np.arange(size[1],dtype=np.float32)[:,None]
+    v = np.mod(52.982 * np.mod(.06711056*x+.00583715*y,1.),1.)
+    return np.rint((v-.5)*8).astype(np.int16)[...,None]
+
+
+def _indexed(frame, palette, noise=None):
+    rgb = frame.convert("RGB")
+    if noise is not None:
+        rgb = Image.fromarray(np.uint8(np.clip(np.asarray(rgb)+noise,0,255)))
+    rgb = rgb.quantize(palette=palette,dither=Image.Dither.NONE)
+    codes = np.array(rgb)
+    codes[codes==255] = 0  # entry 255 duplicates color zero until masked below
+    codes[np.asarray(frame.getchannel("A"))<128] = 255
+    im = Image.fromarray(codes)
+    im.putpalette(palette.getpalette())
+    im.info["transparency"] = 255
+    return im
+
+
+def shared_gif_frames(surface, states, render):
+    """Quantize only unique states with one palette, including partial shadows."""
+    unique = {k:surface.gif_ready(render(k)) for k in dict.fromkeys(states)}
+    palette = _palette(unique.values())
+    noise = _dither_map((surface.w,surface.h)) if surface.liquid else None
+    indexed = {k:_indexed(image, palette, noise) for k,image in unique.items()}
+    return [indexed[k] for k in states]
+
 
 def gif_timing(frames, fps):
     """GIF stores centiseconds. Round timestamps to avoid accumulating drift."""
@@ -420,7 +586,10 @@ def render_material(background,output,rect,preset="crystal",overrides=None,mask=
     if out.suffix.lower()==".gif":
         if type(frames)!=int or type(fps)!=int or not 8<=frames<=60 or not 4<=fps<=30 or g.w*g.h*frames>25_000_000:raise ValueError("Animation limit exceeded")
         from glass import gif_frame
-        imgs=[gif_frame(g.frame(i*2*math.pi/frames,True)) for i in range(frames)]
+        def frame(i):
+            return g.frame(i*2*math.pi/frames,True)
+        imgs = (shared_gif_frames(g,range(frames),frame) if g.liquid else
+                [gif_frame(frame(i)) for i in range(frames)])
         imgs[0].save(out,save_all=True,append_images=imgs[1:],duration=gif_timing(frames,fps),loop=0,disposal=2,transparency=255,optimize=False)
     elif out.suffix.lower()==".png":g.frame().save(out)
     else:raise ValueError("Expected PNG or GIF output")

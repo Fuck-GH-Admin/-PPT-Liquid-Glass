@@ -151,7 +151,9 @@ class RendererSessionTests(unittest.TestCase):
         url=e['url']
         with urlopen(url,timeout=5) as f:self.assertIn('材质工作台',f.read().decode())
         meta=post(url,'init')
-        self.assertEqual(len(meta['thumbs']),12)
+        self.assertEqual(len(meta['thumbs']),13)
+        self.assertEqual(next(iter(meta['presets'])),'liquid')
+        self.assertEqual(meta['initial']['preset'],'crystal')
         self.assertEqual(set(meta['thumbs']),set(meta['presets']))
         self.assertTrue(meta['masked'])
         before=post(url,'preview',self.style)
@@ -164,6 +166,33 @@ class RendererSessionTests(unittest.TestCase):
         self.assertEqual(applied['asset'],self.run_mode('static',**self.style)['asset'])
         self.assertEqual(decode(applied['asset']).getpixel((70,41))[3],0)
         self.assertEqual(self.run_mode('poll',editor=e['editor']),{'status':'cancelled'})
+
+    def test_liquid_comparison_preserves_pose_mask_and_custom_settings(self):
+        mask=Image.new('L',self.bg.size)
+        mask.paste(ring(140,82),(107,65))
+        style=dict(preset='liquid',options={'ior':1.56,'color':'#f0f7ff','readable':1})
+        self.request.update(rotation=17,mask=studio.encode(mask))
+        e=self.run_mode('editor',**style)
+        url=e['url']
+        library=dict(version=1,styles=[dict(name='水色',**style),dict(name='翡翠',**self.style)])
+        self.assertEqual(post(url,'save',library),library)
+        pair=post(url,'compare')
+        self.assertEqual(set(pair),{'liquid','crystal'})
+        self.assertNotEqual(pair['liquid'],pair['crystal'])
+        custom=post(url,'preview',style)
+        self.assertNotEqual(pair['liquid'],custom['asset'])
+        for name,asset in pair.items():
+            preview=post(url,'preview',dict(preset=name))
+            self.assertEqual(preview['before'],custom['before'])
+            self.assertEqual(asset,preview['asset'])
+        meta=post(url,'init')
+        self.assertEqual(meta['initial'],dict(style,mode='static'))
+        self.assertEqual(meta['library'],library)
+        self.assertEqual(self.run_mode('poll',editor=e['editor']),{'status':'waiting'})
+        post(url,'apply',style)
+        applied=self.run_mode('poll',editor=e['editor'])
+        self.assertEqual(applied['options'],style['options'])
+        self.assertEqual(applied['asset'],self.run_mode('static',**style)['asset'])
 
     def test_cancel_expiry_and_replacement_are_isolated(self):
         e=self.run_mode('editor')
@@ -257,11 +286,14 @@ class RendererSessionTests(unittest.TestCase):
         out=self.dir/'glass.png'
         self.bg.save(src)
         for apply in [False,True]:
-            cmd=[sys.executable,str(SRC/'studio.py'),str(src),str(out),'30','10','100','70','--preset','jade','--ior','1.57','--no-browser']
+            cmd=[sys.executable,str(SRC/'studio.py'),str(src),str(out),'30','10','100','70','--ior','1.57','--no-browser']
+            if apply:cmd+=['--preset','jade']
             with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
                 try:
                     url=proc.stdout.readline().strip()
-                    self.assertEqual(post(url,'init')['initial']['options'],{'ior':1.57})
+                    initial=post(url,'init')['initial']
+                    self.assertEqual(initial['options'],{'ior':1.57})
+                    self.assertEqual(initial['preset'],'jade' if apply else 'liquid')
                     post(url,'apply' if apply else 'cancel',self.style)
                     self.assertEqual(proc.wait(timeout=10),0)
                 finally:

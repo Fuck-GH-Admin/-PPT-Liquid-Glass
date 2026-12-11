@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import map_coordinates
 from glass import gif_frame
-from materials import PRESETS, RANGES, Surface, gif_timing, material, mask_field, rounded_field, slide_mask
+from materials import PRESETS, RANGES, Surface, shared_gif_frames, gif_timing, material, mask_field, rounded_field, slide_mask
 from morph_bake import ease, smooth_union
 
 
@@ -131,6 +131,10 @@ def bake_layer(bg,rect,m,mask=None,frames=None,fps=12,keys=None):
         raise ValueError("Invalid fusion size or timing")
     keys = timeline(motion_keys(m) if keys is None else keys)
     anim = Fusion(bg,rect,m,mask)
+    if anim.surface.liquid:
+        states = [at(keys,i/frames) for i in range(frames)]
+        yield from shared_gif_frames(anim.surface,states,lambda k: anim.frame(*k))
+        return
     previous = None
     for i in range(frames):
         state = at(keys,i/frames)

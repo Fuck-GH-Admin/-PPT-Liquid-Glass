@@ -242,6 +242,11 @@ class Editor:
             if self.done.is_set():raise ValueError("本次编辑已结束")
             if op=="init":return self.metadata()
             if op=="save":return store_library(payload)
+            if op=="compare":
+                # Both sides use this editor's original backdrop, mask and pose.
+                # Never write comparison previews to the selection or the style library.
+                return {name:self.image({"preset":name},preview=True)["asset"]
+                        for name in ("crystal","liquid")}
             if op in ("preview","apply"):
                 s=validate_style(payload)
                 mode=payload.get("mode","static")
@@ -331,6 +336,7 @@ class Editor:
 
 def main():
     parser=host_parser(__doc__)
+    parser.set_defaults(preset="liquid")
     parser.add_argument("--no-browser",action="store_true",help="Print the local URL without launching a browser")
     parser.add_argument("--initial-mode",choices=["static","fusion"],default="static")
     parser.add_argument("--rotation",type=float,default=0)

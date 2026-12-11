@@ -2,10 +2,10 @@
 <customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
   <ribbon><tabs><tab id="lgTab" label="液态玻璃">
     <group id="lgMaterials" label="玻璃">
+      <button id="lgLiquid" label="液态玻璃" tag="liquid" onAction="LGLiquid" screentip="根据当前底图生成液态玻璃，可同时选择多个形状。"/>
       <button id="lgStudio" label="材质工作台" onAction="LGStudio" screentip="用所选形状和真实底图预览，确认后再应用"/>
-      <button id="lgCrystal" label="水晶玻璃" onAction="LGCrystal"/>
       <menu id="lgQuick" label="琉璃预设" screentip="可多选形状，每个形状独立组合">
-        <button id="lgCrystalPreset" label="水晶" tag="crystal" onAction="LGQuickPreset"/>
+        <button id="lgCrystal" label="水晶玻璃" tag="crystal" onAction="LGCrystal"/>
         <button id="lgThin" label="薄玻璃" tag="thin" onAction="LGQuickPreset"/>
         <button id="lgThick" label="厚玻璃" tag="thick" onAction="LGQuickPreset"/>
         <button id="lgDiamond" label="钻石" tag="diamond" onAction="LGQuickPreset"/>
@@ -22,7 +22,7 @@
     <group id="lgTools" label="样式">
       <button id="lgCopyStyle" label="复制材质" onAction="LGCopyStyle"/>
       <button id="lgPasteStyle" label="粘贴材质" onAction="LGPasteStyle" screentip="可多选。同一文稿内也会带入已有的样式关联。"/>
-      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按首字颜色加浅衬或深衬，再点关闭。普通形状与经典玻璃将转为水晶。"/>
+      <button id="lgReadable" label="文字可读性" onAction="LGReadable" screentip="按首字颜色加浅衬或深衬，再点关闭。普通形状与经典玻璃将转为液态玻璃。"/>
     </group>
     <group id="lgLink" label="文稿联动">
       <button id="lgLinkStyle" label="关联样式" onAction="LGLinkStyle" screentip="选中一组或多组静态玻璃，建立关联，保留当前外观。"/>
@@ -34,7 +34,7 @@
     </group>
     <group id="lgLoop" label="循环动图">
       <button id="lgPair" label="双卡粘连" onAction="LGPair" screentip="选两个图层相邻的静态琉璃文本框，用下层材质在下一页制作双卡动图。"/>
-      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="用当前琉璃材质生成单组动图，未设置材质时使用水晶。"/>
+      <button id="lgFusion" label="分裂与融合" onAction="LGFusion" screentip="用当前琉璃材质生成单组动图，未设置材质时使用液态玻璃。"/>
       <button id="lgFlow" label="流动玻璃" onAction="LGFlow" screentip="嵌入循环折射动画"/>
     </group>
     <group id="lgAnimation" label="整组动画">
@@ -47,7 +47,7 @@
         <button id="lgExpand" label="凝结展开" onAction="LGExpand"/>
         <button id="lgShimmer" label="轻呼吸" onAction="LGShimmer" screentip="整组放大至 104% 后自动返回。"/>
         <menuSeparator id="lgGallerySep"/>
-        <button id="lgGallery" label="试播样稿" onAction="LGAnimationGallery" screentip="在新演示文稿中生成三页玻璃动画样稿，按 F5 试播。" tag="轻盈入场|展开与呼吸|一次点击，错峰浮入|按空格逐项播放|按空格，三张卡片依次浮入|淡入|柔焦缩放|水滴浮入|横向流展|凝结展开|轻呼吸|水晶|翡翠|琥珀|未能添加"/>
+        <button id="lgGallery" label="试播样稿" onAction="LGAnimationGallery" screentip="在新演示文稿中生成三页玻璃动画样稿，按 F5 试播。" tag="轻盈入场|展开与呼吸|一次点击，错峰浮入|按空格逐项播放|按空格，三张卡片依次浮入|淡入|柔焦缩放|水滴浮入|横向流展|凝结展开|轻呼吸|液态玻璃|翡翠|琥珀|未能添加"/>
       </menu>
     </group>
     <group id="lgUpdate" label="更新">
