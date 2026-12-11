@@ -103,7 +103,7 @@ class AdapterContract(unittest.TestCase):
         self.assertIn("targets.Count <> 2", procedure("LGPair"))
         self.assertIn("CheckRegroup", source)
         self.assertIn("msoTextBox", source)
-        self.assertIn("upper.ZOrderPosition <> z + 1", pair)
+        self.assertIn("TopIndex(origin, upper) <> z + 1", pair)
         self.assertEqual(pair.count("origin.Duplicate"), 2)
         self.assertIn("For i = tmpSlide.Shapes.Count To z Step -1", pair)
         self.assertLess(pair.index("tmpSlide.Delete"), pair.index("shell.Run"))

@@ -425,6 +425,9 @@ async function rotation(){
     g.Top=1;
     await assert.rejects(()=>apply("rose",false),/超出/);g.Top=100;
     sh.Rotation=10;await assert.rejects(()=>apply("jade",false),/旋转/);sh.Rotation=0;
+    sh.Rotation=g.Rotation;
+    await assert.rejects(()=>apply("jade",false),/子层已有单独旋转/);
+    sh.Rotation=0;
     g.HorizontalFlip=-1;await assert.rejects(()=>apply("jade",false),/翻转/);g.HorizontalFlip=0;
     await LGFusion();assert.match(m.alerts.at(-1),/旋转/);
     assert.equal(calls.length,3);

@@ -229,20 +229,20 @@ function prepareId(c){
     }
     return c.uid;
 }
+function rotationOf(shape){
+    const angle=(Number(shape.Rotation??0)%360+360)%360;
+    if(!Number.isFinite(angle)||Number(shape.HorizontalFlip)||Number(shape.VerticalFlip))
+        throw Error("请先将翻转或异常角度复原。当前画面保留。");
+    return angle>.01&&angle<359.99?angle:0;
+}
 function geometry(c,moving,frames=24){
     const W=Number(c.pres.PageSetup.SlideWidth),H=Number(c.pres.PageSetup.SlideHeight);
     const s=c.target||c.sh;
-    let rotation=0;
-    for(const shape of [s,c.sh,c.mat].filter(Boolean)){
-        const angle=(Number(shape.Rotation??0)%360+360)%360;
-        if(!Number.isFinite(angle)||Number(shape.HorizontalFlip)||Number(shape.VerticalFlip))
-            throw Error("请先将翻转或异常角度复原。当前画面保留。");
-        if(angle>.01&&angle<359.99){
-            if(shape!==c.group||moving||(!c.mat||Number(c.mat.Type)!==1))
-                throw Error("仅支持旋转后的完整静态组。请先恢复旋转再新建、切换动图或调整子层。");
-            rotation=angle;
-        }
-    }
+    const rotation=rotationOf(s);
+    const memberAngles=[c.sh,c.mat].filter(Boolean).map(rotationOf);
+    if((rotation&&(s!==c.group||moving||Number(c.mat.Type)!==1))||
+       memberAngles.some(angle=>angle&&Math.abs(angle-rotation)>.02))
+        throw Error("仅支持旋转后的完整静态组。请先恢复旋转再新建、切换动图或调整子层。");
     const x=Number(s.Left),y=Number(s.Top),w=Number(s.Width),h=Number(s.Height);
     if(![W,H,x,y,w,h].every(Number.isFinite)||Math.min(W,H,w,h)<=0||x<0||y<0||x+w>W+.01||y+h>H+.01)throw Error("形状必须完整位于幻灯片内。");
     if(rotation){
@@ -306,6 +306,15 @@ function capture(c,t,g,needsMask){
     let clone;
     try{
         clone=duplicateSlide(c);
+        if(g.rotation){
+            // Some WPS versions report each child's angle in slide coordinates.
+            // Remove the parent angle on the copy to check the children's own angles.
+            const frame=clone.Shapes.Item(c.z);
+            frame.Rotation=0;
+            const {sh,mat}=groupMembers(frame);
+            if([frame,sh,mat].some(rotationOf))
+                throw Error("玻璃子层已有单独旋转，请复原后再刷新。");
+        }
         if(c.legacy){
             // Clone IDs can change, so use the original z position and validate the old tag.
             const old=clone.Shapes.Item(c.legacy.ZOrderPosition);
@@ -1080,7 +1089,9 @@ function animationTargets(cascade){
 }
 function native(kind,cascade=false){
     if(busy)throw Error("正在渲染，请稍候。");
-    const c=animationTargets(cascade),seq=c.slide.TimeLine.MainSequence;
+    const c=animationTargets(cascade);
+    const sequence=()=>c.slide.TimeLine.MainSequence;
+    let seq=sequence();
     const before=Number(seq.Count);
     if(!Number.isInteger(before)||before<0||typeof seq.Item!=="function"||typeof seq.AddEffect!=="function")
         throw Error("当前版本无法核对动画序列。请在动画窗格手动添加。");
@@ -1120,7 +1131,10 @@ function native(kind,cascade=false){
     try{
         for(const row of plan){
             attempted++;
-            const added=seq.AddEffect(row.shape,kind,0,row.trigger,-1);
+            // Use an explicit append index. WPS can invalidate the sequence
+            // handle after inserting or deleting an effect.
+            const added=seq.AddEffect(row.shape,kind,0,row.trigger,row.index);
+            seq=sequence();
             if(Number(seq.Count)!==row.index||added===previous)throw Error("无法确认动画是否已追加。");
             checkTarget(added,row);
             // Write only to the appended entry, never to a stale return value.
@@ -1135,19 +1149,21 @@ function native(kind,cascade=false){
             }
             fx.Timing.Duration=options.duration;
             fx.Timing.TriggerDelayTime=row.delay;
-            checkTiming(seq.Item(row.index),row);
+            checkTiming(sequence().Item(row.index),row);
         }
         // Some hosts recalculate timing after appending a subsequent effect.
-        if(plan.length>1)for(const row of plan)checkTiming(seq.Item(row.index),row);
+        if(plan.length>1)for(const row of plan)checkTiming(sequence().Item(row.index),row);
     }catch(e){
         try{
             // AddEffect can throw after it appended an entry. Inspect the new
             // tail rather than relying on the list of returned JS references.
+            seq=sequence();
             let n=Number(seq.Count);
             if(!Number.isInteger(n)||n<before||n>before+attempted||
                !tailIntact())throw Error();
             while(n>before){
                 seq.Item(n).Delete();
+                seq=sequence();
                 if(Number(seq.Count)!==--n)throw Error();
             }
         }catch(_){throw Error("无法安全撤回本次动画，请立即撤销并检查动画窗格。")}

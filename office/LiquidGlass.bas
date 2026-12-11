@@ -250,11 +250,19 @@ Private Sub InspectPair(ByVal frame As Shape, ByRef source As Shape, ByRef plate
     End Select
 End Sub
 
+Private Function TopIndex(ByVal s As Slide, ByVal frame As Shape) As Long
+    Dim i As Long
+    ' PowerPoint can count group members in ZOrderPosition. Shapes.Item only counts top-level objects.
+    For i = 1 To s.Shapes.Count
+        If s.Shapes(i).Id = frame.Id Then TopIndex = i: Exit Function
+    Next i
+End Function
+
 Private Sub Resolve(ByVal s As Slide, ByVal frame As Shape, ByRef source As Shape, ByRef plate As Shape)
     Dim candidate As Shape, flag As Long
     Set plate = Nothing
     If frame.Child = msoTrue Then Reject "Move this component out of its outer design group first."
-    If s.Shapes(frame.ZOrderPosition).Id <> frame.Id Then Reject "Select a top-level component."
+    If TopIndex(s, frame) = 0 Then Reject "Select a top-level component."
     If frame.Type = msoGroup Then
         InspectPair frame, source, plate
     Else
@@ -397,14 +405,16 @@ Private Sub MarkSource(ByVal source As Shape, ByVal uid As String, ByVal materia
 End Sub
 
 Private Function JoinPair(ByVal s As Slide, ByVal source As Shape, ByVal plate As Shape) As Shape
-    Dim n As Long
+    Dim n As Long, plateIndex As Long, sourceIndex As Long
     ' New material is created at the top. Keep unrelated layers in their order.
     For n = 1 To s.Shapes.Count
         If plate.ZOrderPosition < source.ZOrderPosition Then Exit For
         plate.ZOrder msoSendBackward
     Next n
-    If plate.ZOrderPosition + 1 <> source.ZOrderPosition Then Reject "Cannot position the material safely."
-    Set JoinPair = s.Shapes.Range(Array(plate.ZOrderPosition, source.ZOrderPosition)).Group
+    plateIndex = TopIndex(s, plate)
+    sourceIndex = TopIndex(s, source)
+    If plateIndex = 0 Or plateIndex + 1 <> sourceIndex Then Reject "Cannot position the material safely."
+    Set JoinPair = s.Shapes.Range(Array(plateIndex, sourceIndex)).Group
 End Function
 
 Private Sub SplitPair(ByVal frame As Shape, ByRef source As Shape, ByRef plate As Shape)
@@ -579,9 +589,10 @@ Private Sub CheckGeometry(ByVal frame As Shape, ByVal source As Shape, ByVal pla
     End If
     If Clockwise(frame) <> 0 Then
         If LCase$(source.Tags.Item(MODE)) <> "static" Or plate.Type <> msoAutoShape Then Reject "Reset rotation before editing an animated component."
+    Else
+        EnsureFlat source
+        EnsureFlat plate
     End If
-    EnsureFlat source
-    EnsureFlat plate
     If source.HorizontalFlip = msoTrue Or source.VerticalFlip = msoTrue Then Reject "Reset source flips before refreshing."
     If plate.HorizontalFlip = msoTrue Or plate.VerticalFlip = msoTrue Then Reject "Reset material flips before refreshing."
     If Abs(source.Left - plate.Left) > 0.1 Or Abs(source.Top - plate.Top) > 0.1 Or Abs(source.Width - plate.Width) > 0.1 Or Abs(source.Height - plate.Height) > 0.1 Then
@@ -597,7 +608,7 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     Dim sw As Double, shgt As Double, renderScale As Double, imgW As Long, imgH As Long
     Dim x As Long, y As Long, w As Long, h As Long, z As Long, i As Long, status As Long
     Dim f As Long, seconds As Double, savedErr As String, maskPath As String, matArgs As String, item As Variant
-    Dim maskShape As Shape, optical As Boolean, renderer As String
+    Dim maskShape As Shape, unrotated As Shape, optical As Boolean, renderer As String
     On Error GoTo Failed
     Resolve s, frame, sh, plate
     CheckGeometry frame, sh, plate
@@ -672,14 +683,22 @@ Private Function RenderOne(ByVal s As Slide, ByVal frame As Shape, ByVal materia
     Else
         output = fs.BuildPath(temp, "glass.png")
     End If
-    z = frame.ZOrderPosition
+    z = TopIndex(s, frame)
     ' Only lower layers are exported. The old legacy image is excluded as well.
     Set dr = s.Duplicate
     Set clone = dr(1)
+    If Clockwise(frame) <> 0 Then
+        ' Child Rotation can include the parent's angle. Validate local angles on the disposable copy.
+        Set unrotated = clone.Shapes(z)
+        unrotated.Rotation = 0
+        EnsureFlat unrotated
+        InspectPair unrotated, maskShape, maskPlate
+        CheckGeometry unrotated, maskShape, maskPlate
+    End If
     For i = clone.Shapes.Count To z Step -1
         clone.Shapes(i).Delete
     Next i
-    If frame.Type <> msoGroup And Not plate Is Nothing Then clone.Shapes(plate.ZOrderPosition).Delete
+    If frame.Type <> msoGroup And Not plate Is Nothing Then clone.Shapes(TopIndex(s, plate)).Delete
     clone.Export bg, "PNG", imgW, imgH
     clone.Delete
     Set clone = Nothing
@@ -940,8 +959,8 @@ Private Function CreatePairPage(ByVal origin As Slide, ByVal lower As Shape, ByV
     Set hi = PairSource(origin, upper)
     firstText = lo.TextFrame.TextRange.Text
     lastText = hi.TextFrame.TextRange.Text
-    z = lower.ZOrderPosition
-    If upper.ZOrderPosition <> z + 1 Then Reject "Choose consecutive layers in the Selection Pane."
+    z = TopIndex(origin, lower)
+    If TopIndex(origin, upper) <> z + 1 Then Reject "Choose consecutive layers in the Selection Pane."
     preset = LCase$(lo.Tags.Item(PRESETKEY))
     parameters = MaterialArgs(LCase$(lo.Tags.Item(MATOPT)))
     sw = ActivePresentation.PageSetup.SlideWidth
@@ -992,12 +1011,12 @@ Private Function CreatePairPage(ByVal origin As Slide, ByVal lower As Shape, ByV
     Set image = tmpSlide.Shapes.AddPicture(output, msoFalse, msoTrue, px, py, pw, ph)
     image.Name = "LIULI Pair Surface " & CStr(image.Id)
     For i = 1 To tmpSlide.Shapes.Count
-        If image.ZOrderPosition = z Then Exit For
+        If TopIndex(tmpSlide, image) = z Then Exit For
         image.ZOrder msoSendBackward
     Next i
-    If image.ZOrderPosition <> z Or lo.ZOrderPosition <> z + 1 Or hi.ZOrderPosition <> z + 2 Then Reject "Unexpected text layer order."
+    If TopIndex(tmpSlide, image) <> z Or TopIndex(tmpSlide, lo) <> z + 1 Or TopIndex(tmpSlide, hi) <> z + 2 Then Reject "Unexpected text layer order."
     Set result = tmpSlide.Shapes.Range(Array(z, z + 1, z + 2)).Group
-    If result.ZOrderPosition <> z Or result.GroupItems.Count <> 3 Or tmpSlide.Shapes.Count <> origin.Shapes.Count - 1 Then Reject "Pair group failed."
+    If TopIndex(tmpSlide, result) <> z Or result.GroupItems.Count <> 3 Or tmpSlide.Shapes.Count <> origin.Shapes.Count - 1 Then Reject "Pair group failed."
     If result.GroupItems(1).Type <> msoPicture Or result.GroupItems(2).Type <> msoTextBox Or result.GroupItems(3).Type <> msoTextBox Then Reject "The pair must keep two editable text boxes."
     result.Name = "LIULI Pair " & CStr(result.Id)
     Set CreatePairPage = tmpSlide
@@ -1024,7 +1043,7 @@ Public Sub LGPair(control As IRibbonControl)
     Set origin = CurrentSlide()
     Set targets = SelectionTargets()
     If targets.Count <> 2 Then Reject "Select two neighboring static glass cards."
-    z = targets(1).ZOrderPosition
+    z = TopIndex(origin, targets(1))
     Set nextPage = CreatePairPage(origin, targets(1), targets(2))
     ActiveWindow.View.GotoSlide nextPage.SlideIndex
     nextPage.Shapes(z).Select
@@ -1354,7 +1373,7 @@ Private Function PairAnimationTarget(ByVal s As Slide, ByVal frame As Shape) As 
     Const prefix As String = "LIULI Pair"
     Dim suffix As String, member As Shape
     If frame.Type <> msoGroup Or frame.Child = msoTrue Then Exit Function
-    If s.Shapes(frame.ZOrderPosition).Id <> frame.Id Then Exit Function
+    If TopIndex(s, frame) = 0 Then Exit Function
     If frame.Name <> prefix Then
         If Left$(frame.Name, Len(prefix) + 1) <> prefix & " " Then Exit Function
         suffix = Mid$(frame.Name, Len(prefix) + 2)
@@ -1681,7 +1700,8 @@ Private Sub ProbeLinkedPair(ByVal doc As Presentation, ByVal s As Slide, ByVal f
     linkedID = StyleID(source)
     If Len(linkedID) <> 32 Then Reject "Missing style ID."
     InspectPair second, source, plate
-    If StyleID(source) <> linkedID Or source.Tags.Item(PRESETKEY) <> "CRYSTAL" Then Reject "Link changed appearance."
+    If StyleID(source) <> linkedID Then Reject "The two components have different style IDs."
+    If LCase$(source.Tags.Item(PRESETKEY)) <> "crystal" Then Reject "Link changed appearance."
     phase = "copy linked style to another page"
     Set sample = doc.Slides.Add(2, ppLayoutBlank)
     Set bg = sample.Shapes.AddShape(msoShapeRectangle, 20, 20, 350, 130)
@@ -1699,11 +1719,11 @@ Private Sub ProbeLinkedPair(ByVal doc As Presentation, ByVal s As Slide, ByVal f
     count = SyncLinked(s, frame)
     If count <> 3 Then Reject "Wrong number of linked members."
     InspectPair second, source, plate
-    If source.Tags.Item(PRESETKEY) <> "JADE" Or InStr(source.Tags.Item(MATOPT), "READABLE=2") = 0 Then Reject "Local backing changed."
+    If LCase$(source.Tags.Item(PRESETKEY)) <> "jade" Or InStr(1, source.Tags.Item(MATOPT), "readable=2", vbTextCompare) = 0 Then Reject "Local backing changed."
     InspectPair lowCard, source, plate
-    If source.Tags.Item(PRESETKEY) <> "JADE" Or source.Tags.Item(MATOPT) <> "LIGHT=45" Then Reject "Cross-slide sync failed."
+    If LCase$(source.Tags.Item(PRESETKEY)) <> "jade" Or LCase$(source.Tags.Item(MATOPT)) <> "light=45" Then Reject "Cross-slide sync failed."
     InspectPair highCard, source, plate
-    If source.Tags.Item(PRESETKEY) <> "DIAMOND" Or StyleID(source) <> "" Then Reject "Unlinked style changed."
+    If LCase$(source.Tags.Item(PRESETKEY)) <> "diamond" Or StyleID(source) <> "" Then Reject "Unlinked style changed."
     SetStyleLinks s, targets, False
     InspectPair second, source, plate
     If StyleID(source) <> "" Then Reject "Unlink failed."
@@ -1785,7 +1805,7 @@ Public Function LGGroupProbe() As String
     phase = "two independent native groups"
     Set frame = RenderOne(s, sh, "jade", "static", "light=45;localbevel=0.2")
     Set second = RenderOne(s, other, "crystal", "static")
-    If s.Shapes.Count <> 3 Or frame.ZOrderPosition <> 2 Or second.ZOrderPosition <> 3 Then Reject "Wrong group stacking."
+    If s.Shapes.Count <> 3 Or TopIndex(s, frame) <> 2 Or TopIndex(s, second) <> 3 Then Reject "Wrong group stacking."
     InspectPair frame, sh, plate
     uid = frame.Tags.Item(INSTANCEKEY)
     If uid = second.Tags.Item(INSTANCEKEY) Then Reject "IDs collided."
@@ -1833,7 +1853,7 @@ Public Function LGGroupProbe() As String
     Set restored = RemoveComponent(s, second)
     If Detached(restored) Or restored.Fill.Visible <> msoFalse Or restored.Line.Visible <> msoTrue Then Reject "Original formatting did not return."
     If restored.TextFrame.TextRange.Text <> "Second" Then Reject "Source text changed."
-    If doc.Slides.Count <> 1 Or s.Shapes.Count <> 3 Or bg.ZOrderPosition <> 1 Then Reject "Extra shapes or slides."
+    If doc.Slides.Count <> 1 Or s.Shapes.Count <> 3 Or TopIndex(s, bg) <> 1 Then Reject "Extra shapes or slides."
     phase = "save, close and reopen ordinary PPTX"
     doc.SaveAs path, ppSaveAsOpenXMLPresentation
     doc.Close

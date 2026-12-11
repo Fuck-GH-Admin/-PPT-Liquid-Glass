@@ -36,7 +36,7 @@ function mock({arrayBuffer=true,returnsSlideRange=true}={}){
         const timeline=s.SlideID===21?effects:[];
         s.TimeLine={MainSequence:range(timeline),InteractiveSequences:range([])};
         s.TimeLine.MainSequence.AddEffect=(sh,kind,level,trigger,index)=>{
-            assert.equal(level,0);assert.equal(index,-1);
+            assert.equal(level,0);assert.equal(index,timeline.length+1);
             const e={Shape:sh,kind,trigger,EffectType:kind,EffectParameters:{},
                 get Index(){return timeline.indexOf(this)+1},
                 Timing:{TriggerType:trigger,TriggerDelayTime:0,AutoReverse:0},
